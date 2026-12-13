@@ -3,6 +3,7 @@ import ReactMarkdown from "react-markdown";
 import DOMPurify from "dompurify";
 import * as git from "../../services/tauriBridge";
 import { useRepoStore } from "../../store/repoStore";
+import { useCopiedFlag } from "./useCopiedFlag";
 import "./AiModals.css";
 
 export default function ExplainCommitModal({ hash, onClose }) {
@@ -14,7 +15,7 @@ export default function ExplainCommitModal({ hash, onClose }) {
   const [loading, setLoading] = useState(true);
   const [isCached, setIsCached] = useState(false);
   const [error, setError] = useState(null);
-  const [copied, setCopied] = useState(false);
+  const [copied, markCopied] = useCopiedFlag();
 
   useEffect(() => {
     if (!hash || !repo) return;
@@ -61,8 +62,7 @@ export default function ExplainCommitModal({ hash, onClose }) {
 
   const handleCopy = () => {
     navigator.clipboard.writeText(explanation);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    markCopied();
   };
 
   return (

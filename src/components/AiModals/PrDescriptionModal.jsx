@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import * as git from "../../services/tauriBridge";
 import { useRepoStore } from "../../store/repoStore";
+import { useCopiedFlag } from "./useCopiedFlag";
 import "./AiModals.css";
 
 export default function PrDescriptionModal({ branch, target = "main", onClose }) {
@@ -12,7 +13,7 @@ export default function PrDescriptionModal({ branch, target = "main", onClose })
   const [body, setBody] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [copied, setCopied] = useState(false);
+  const [copied, markCopied] = useCopiedFlag();
 
   useEffect(() => {
     if (!branch || !repo) return;
@@ -48,8 +49,7 @@ export default function PrDescriptionModal({ branch, target = "main", onClose })
   const handleCopy = () => {
     const fullText = `# ${title}\n\n${body}`;
     navigator.clipboard.writeText(fullText);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    markCopied();
   };
 
   return (
