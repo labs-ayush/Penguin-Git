@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::core::remote::{get_repo_origin as core_get_repo_origin, RepoOrigin};
 use crate::github::client::GithubClient;
@@ -123,6 +123,29 @@ pub async fn github_create_pr(
         .await
 }
 
+/// Switches to an issue's branch, creating it from HEAD only when it doesn't
+/// exist yet. Starting an issue a second time goes back to the existing branch
+/// and its commits rather than failing on (or replacing) the name. Returns
+/// true when the branch already existed.
+fn switch_to_issue_branch(
+    repo_path: &Path,
+    branch_name: &str,
+) -> Result<bool, crate::core::GitError> {
+    let full_ref = format!("refs/heads/{branch_name}");
+    let exists = crate::core::exec::run_git_raw(
+        repo_path,
+        &["rev-parse", "--verify", "--quiet", &full_ref],
+    )?
+    .success();
+
+    if exists {
+        crate::core::branch::checkout(repo_path, branch_name)?;
+    } else {
+        crate::core::branch::checkout_new(repo_path, branch_name, None)?;
+    }
+    Ok(exists)
+}
+
 #[tauri::command]
 pub fn start_work_on_issue(
     state: tauri::State<'_, crate::core::repo::AppState>,
@@ -137,11 +160,12 @@ pub fn start_work_on_issue(
     // branch they were on before starting the issue.
     let previous_ref = crate::core::undo::current_ref_for_journal(&path);
 
-    crate::core::branch::checkout_new(&path, &branch_name, None).map_err(|e| e.to_string())?;
+    let resumed = switch_to_issue_branch(&path, &branch_name).map_err(|e| e.to_string())?;
 
+    let verb = if resumed { "Resume" } else { "Start" };
     state.get_journal(&repo_path).record(
         crate::core::undo::ActionType::Checkout { previous_ref },
-        format!("Start work on issue #{number}"),
+        format!("{verb} work on issue #{number}"),
     );
     state.refresh_head_branches();
 
@@ -163,5 +187,25 @@ mod tests {
             "42-add-dark-mode-toggle-to-ui"
         );
         assert_eq!(slugify_issue_title(99, "!!!"), "99-issue");
+    }
+
+    #[test]
+    fn starting_an_issue_again_returns_to_its_existing_branch() {
+        let repo = crate::core::test_support::FixtureRepo::new();
+        repo.commit("a.txt", "v1\n", "Initial commit");
+
+        let first = switch_to_issue_branch(repo.path(), "7-fix-login").unwrap();
+        assert!(!first, "the branch is new the first time");
+        let work = repo.commit("a.txt", "v2\n", "Work on the issue");
+        repo.git(&["checkout", "-"]);
+
+        let second = switch_to_issue_branch(repo.path(), "7-fix-login")
+            .expect("starting the same issue again should not fail");
+        assert!(second, "the existing branch is reused");
+        assert_eq!(
+            repo.git(&["branch", "--show-current"]).trim(),
+            "7-fix-login"
+        );
+        assert_eq!(repo.head(), work, "the branch keeps its commits");
     }
 }
