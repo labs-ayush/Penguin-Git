@@ -288,7 +288,7 @@ export default function CommitGraph({ style }) {
     const headerEl = document.querySelector(".graph-column-headers");
     if (!headerEl) return;
     const rect = headerEl.getBoundingClientRect();
-    const newWidth = Math.max(80, Math.min(500, e.clientX - rect.left));
+    const newWidth = Math.round(Math.max(80, Math.min(500, e.clientX - rect.left)));
     setBranchWidth(newWidth);
   }, []);
 
@@ -296,7 +296,7 @@ export default function CommitGraph({ style }) {
     const branchColEl = document.querySelector(".col-header.branch-tag-col");
     if (!branchColEl) return;
     const rect = branchColEl.getBoundingClientRect();
-    const newWidth = Math.max(60, Math.min(600, e.clientX - rect.right));
+    const newWidth = Math.round(Math.max(60, Math.min(600, e.clientX - rect.right)));
     setUserGraphWidth(newWidth);
   }, []);
 
