@@ -85,22 +85,39 @@ impl RepoRegistry {
         let tx = conn.transaction()?;
         // `path` is UNIQUE too, so a folder registered earlier under another
         // id (for example before its id was canonicalized) made the insert
-        // fail on the path constraint. Move that entry's workspace links to the
-        // new id and drop the old row first.
-        tx.execute(
-            "UPDATE OR IGNORE workspace_repos SET repo_id = ?1
-             WHERE repo_id IN (SELECT id FROM repos WHERE path = ?2 AND id <> ?1)",
-            rusqlite::params![repo.id, repo.path],
-        )?;
-        tx.execute(
-            "DELETE FROM workspace_repos
-             WHERE repo_id IN (SELECT id FROM repos WHERE path = ?2 AND id <> ?1)",
-            rusqlite::params![repo.id, repo.path],
-        )?;
-        tx.execute(
-            "DELETE FROM repos WHERE path = ?2 AND id <> ?1",
-            rusqlite::params![repo.id, repo.path],
-        )?;
+        // fail on the path constraint. The same folder can also be stored
+        // under another spelling (through a symlink, with a trailing slash,
+        // or with different letter case on Windows), which slipped past that
+        // constraint and listed the folder twice. Move every such entry's
+        // workspace links to the new id and drop the old row first.
+        let stale_ids: Vec<String> = {
+            let mut stmt = tx.prepare("SELECT id, path FROM repos WHERE id <> ?1")?;
+            let rows = stmt.query_map(rusqlite::params![repo.id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            let mut ids = Vec::new();
+            for row in rows {
+                let (id, path) = row?;
+                if same_folder(&path, &repo.path) {
+                    ids.push(id);
+                }
+            }
+            ids
+        };
+        for stale_id in &stale_ids {
+            tx.execute(
+                "UPDATE OR IGNORE workspace_repos SET repo_id = ?1 WHERE repo_id = ?2",
+                rusqlite::params![repo.id, stale_id],
+            )?;
+            tx.execute(
+                "DELETE FROM workspace_repos WHERE repo_id = ?1",
+                rusqlite::params![stale_id],
+            )?;
+            tx.execute(
+                "DELETE FROM repos WHERE id = ?1",
+                rusqlite::params![stale_id],
+            )?;
+        }
         tx.execute(
             "INSERT INTO repos (id, path, display_name, last_opened_at, kind, primary_repo_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -181,6 +198,29 @@ impl RepoRegistry {
     }
 }
 
+/// Whether two stored paths name the same folder on disk.
+///
+/// Paths that still exist are compared after resolving symlinks; others are
+/// compared without trailing separators. Windows paths ignore letter case,
+/// as the file system does.
+fn same_folder(a: &str, b: &str) -> bool {
+    fn key(path: &str) -> String {
+        let resolved = std::fs::canonicalize(path)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| {
+                let trimmed = path.trim_end_matches(['/', '\\']);
+                let kept = if trimmed.is_empty() { path } else { trimmed };
+                kept.to_string()
+            });
+        if cfg!(windows) {
+            resolved.to_lowercase()
+        } else {
+            resolved
+        }
+    }
+    a == b || key(a) == key(b)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,6 +290,85 @@ mod tests {
             .query_row("SELECT repo_id FROM workspace_repos", [], |row| row.get(0))
             .unwrap();
         assert_eq!(linked, "new-id", "workspace membership follows the repo");
+    }
+
+    #[test]
+    fn upsert_replaces_an_entry_for_the_same_folder_spelled_differently() {
+        let registry = RepoRegistry::open_in_memory().expect("open memory db");
+        let old = RegisteredRepo {
+            id: "/work/repo/".to_string(),
+            path: "/work/repo/".to_string(),
+            display_name: "repo".to_string(),
+            last_opened_at: "2026-08-02T10:00:00Z".to_string(),
+            kind: "plain".to_string(),
+            primary_repo_id: None,
+        };
+        registry.upsert_repo(&old).unwrap();
+
+        let new = RegisteredRepo {
+            id: "/work/repo".to_string(),
+            path: "/work/repo".to_string(),
+            last_opened_at: "2026-08-03T10:00:00Z".to_string(),
+            ..old.clone()
+        };
+        registry.upsert_repo(&new).unwrap();
+
+        assert_eq!(registry.list_recent(10).unwrap(), vec![new]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn upsert_replaces_an_entry_registered_through_a_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("repo");
+        std::fs::create_dir(&real).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let real = real.canonicalize().unwrap();
+
+        let registry = RepoRegistry::open_in_memory().expect("open memory db");
+        let via_link = RegisteredRepo {
+            id: link.to_string_lossy().into_owned(),
+            path: link.to_string_lossy().into_owned(),
+            display_name: "repo".to_string(),
+            last_opened_at: "2026-08-02T10:00:00Z".to_string(),
+            kind: "plain".to_string(),
+            primary_repo_id: None,
+        };
+        registry.upsert_repo(&via_link).unwrap();
+
+        let direct = RegisteredRepo {
+            id: real.to_string_lossy().into_owned(),
+            path: real.to_string_lossy().into_owned(),
+            last_opened_at: "2026-08-03T10:00:00Z".to_string(),
+            ..via_link.clone()
+        };
+        registry.upsert_repo(&direct).unwrap();
+
+        assert_eq!(registry.list_recent(10).unwrap(), vec![direct]);
+    }
+
+    #[test]
+    fn upsert_keeps_entries_for_different_folders() {
+        let registry = RepoRegistry::open_in_memory().expect("open memory db");
+        let a = RegisteredRepo {
+            id: "/work/a".to_string(),
+            path: "/work/a".to_string(),
+            display_name: "a".to_string(),
+            last_opened_at: "2026-08-02T10:00:00Z".to_string(),
+            kind: "plain".to_string(),
+            primary_repo_id: None,
+        };
+        let b = RegisteredRepo {
+            id: "/work/b".to_string(),
+            path: "/work/b".to_string(),
+            display_name: "b".to_string(),
+            ..a.clone()
+        };
+        registry.upsert_repo(&a).unwrap();
+        registry.upsert_repo(&b).unwrap();
+
+        assert_eq!(registry.list_recent(10).unwrap().len(), 2);
     }
 
     #[test]
