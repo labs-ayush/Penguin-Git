@@ -134,7 +134,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!("PenguinGit Cloud Server listening on http://{}", addr);
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, app).await?;
+    // The login rate limit is kept per client address, which the handlers can
+    // only read when the server records it for each connection. Without
+    // this, every client shared one limit as "unknown".
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
 
     Ok(())
 }
