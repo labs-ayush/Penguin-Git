@@ -31,7 +31,7 @@ pub fn list_branches(repo_path: &Path) -> Result<Vec<Branch>, GitError> {
         repo_path,
         &[
             "for-each-ref",
-            "--format=%(refname)%00%(refname:short)%00%(objectname)%00%(upstream:short)%00%(HEAD)%00%(contents:subject)",
+            "--format=%(refname)%00%(refname:short)%00%(objectname)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(HEAD)%00%(contents:subject)",
             "refs/heads",
             "refs/remotes",
         ],
@@ -39,8 +39,9 @@ pub fn list_branches(repo_path: &Path) -> Result<Vec<Branch>, GitError> {
 
     let mut branches = Vec::new();
     for line in raw.lines().filter(|l| !l.trim().is_empty()) {
-        let mut fields = line.splitn(6, '\0');
-        let (Some(full_ref), Some(name), Some(tip), Some(upstream), Some(head_marker)) = (
+        let mut fields = line.splitn(7, '\0');
+        let (Some(full_ref), Some(name), Some(tip), Some(upstream), Some(track), Some(head_marker)) = (
+            fields.next(),
             fields.next(),
             fields.next(),
             fields.next(),
@@ -67,10 +68,10 @@ pub fn list_branches(repo_path: &Path) -> Result<Vec<Branch>, GitError> {
 
         let upstream = (!upstream.is_empty()).then(|| upstream.to_string());
 
-        let (ahead, behind) = match &upstream {
-            Some(upstream) => ahead_behind(repo_path, name, upstream)?,
-            None => (0, 0),
-        };
+        // `for-each-ref` works the counts out itself in the same pass. Asking a
+        // separate `rev-list` per tracking branch made listing branches slow on
+        // repositories with many of them.
+        let (ahead, behind) = parse_track(track);
 
         branches.push(Branch {
             name: name.to_string(),
@@ -114,6 +115,29 @@ pub(crate) fn reject_option_like(value: &str) -> Result<(), GitError> {
 /// `--left-right --count` on a symmetric difference returns "<left> <right>" —
 /// commits reachable from only one side each. This is the ground truth that
 /// `git status -sb` itself reports.
+/// Reads `%(upstream:track,nobracket)`: `ahead 2`, `behind 1`,
+/// `ahead 2, behind 1`, `gone` (the upstream ref no longer exists) or empty
+/// (in sync, or no upstream). Returns `(ahead, behind)`.
+fn parse_track(track: &str) -> (u32, u32) {
+    let mut ahead = 0;
+    let mut behind = 0;
+    for part in track.split(',') {
+        let mut words = part.split_whitespace();
+        let (Some(kind), Some(count)) = (words.next(), words.next()) else {
+            continue;
+        };
+        let Ok(count) = count.parse() else {
+            continue;
+        };
+        match kind {
+            "ahead" => ahead = count,
+            "behind" => behind = count,
+            _ => {}
+        }
+    }
+    (ahead, behind)
+}
+
 pub fn ahead_behind(repo_path: &Path, local: &str, upstream: &str) -> Result<(u32, u32), GitError> {
     let range = format!("{upstream}...{local}");
     let raw = match run_git(repo_path, &["rev-list", "--left-right", "--count", &range]) {
@@ -243,6 +267,29 @@ mod tests {
 
         assert_eq!(main.tip, hash);
         assert_eq!(main.subject, "The subject line");
+    }
+
+    #[test]
+    fn parse_track_reads_every_form_git_prints() {
+        assert_eq!(parse_track(""), (0, 0));
+        assert_eq!(parse_track("gone"), (0, 0));
+        assert_eq!(parse_track("ahead 3"), (3, 0));
+        assert_eq!(parse_track("behind 2"), (0, 2));
+        assert_eq!(parse_track("ahead 3, behind 2"), (3, 2));
+    }
+
+    #[test]
+    fn list_branches_counts_commits_behind_the_upstream() {
+        let repo = FixtureRepo::new();
+        repo.commit("a.txt", "x", "Initial commit");
+        let _bare = repo.add_bare_remote("origin");
+        repo.commit("b.txt", "b", "Second");
+        repo.git(&["push", "-u", "origin", "main"]);
+        repo.git(&["reset", "--hard", "HEAD~1"]);
+
+        let branches = list_branches(repo.path()).expect("list");
+        let main = branches.iter().find(|b| b.name == "main").unwrap();
+        assert_eq!((main.ahead, main.behind), (0, 1));
     }
 
     #[test]
