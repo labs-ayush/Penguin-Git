@@ -62,10 +62,7 @@ pub fn checkout(
     target: String,
 ) -> Result<(), String> {
     let p = Path::new(&repo_path);
-    let previous_ref = run_git(p, &["rev-parse", "--abbrev-ref", "HEAD"])
-        .unwrap_or_default()
-        .trim()
-        .to_string();
+    let previous_ref = crate::core::undo::current_ref_for_journal(p);
 
     branch::checkout(p, &target).map_err(to_ipc_error)?;
 
@@ -85,10 +82,7 @@ pub fn checkout_new_branch(
     start_point: Option<String>,
 ) -> Result<(), String> {
     let p = Path::new(&repo_path);
-    let previous_ref = run_git(p, &["rev-parse", "--abbrev-ref", "HEAD"])
-        .unwrap_or_default()
-        .trim()
-        .to_string();
+    let previous_ref = crate::core::undo::current_ref_for_journal(p);
 
     branch::checkout_new(p, &name, start_point.as_deref()).map_err(to_ipc_error)?;
 
