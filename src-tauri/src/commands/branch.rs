@@ -51,8 +51,15 @@ pub fn delete_branch(
 }
 
 #[tauri::command]
-pub fn rename_branch(repo_path: String, old: String, new: String) -> Result<(), String> {
-    branch::rename_branch(Path::new(&repo_path), &old, &new).map_err(to_ipc_error)
+pub fn rename_branch(
+    state: State<'_, AppState>,
+    repo_path: String,
+    old: String,
+    new: String,
+) -> Result<(), String> {
+    branch::rename_branch(Path::new(&repo_path), &old, &new).map_err(to_ipc_error)?;
+    state.refresh_head_branches();
+    Ok(())
 }
 
 #[tauri::command]
@@ -70,6 +77,7 @@ pub fn checkout(
         ActionType::Checkout { previous_ref },
         format!("Checkout {target}"),
     );
+    state.refresh_head_branches();
 
     Ok(())
 }
@@ -90,6 +98,7 @@ pub fn checkout_new_branch(
         ActionType::Checkout { previous_ref },
         format!("Checkout new branch {name}"),
     );
+    state.refresh_head_branches();
 
     Ok(())
 }

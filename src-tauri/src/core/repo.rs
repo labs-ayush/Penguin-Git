@@ -119,6 +119,33 @@ impl AppState {
         out
     }
 
+    /// Re-reads which branch each open repository is on.
+    ///
+    /// `head_branch` is captured when a repo is opened, so renaming or
+    /// switching branches afterwards left it naming a branch that no longer
+    /// existed. Git is asked outside the lock; a repo whose HEAD can't be read
+    /// right now keeps its last known value.
+    pub fn refresh_head_branches(&self) {
+        let snapshot: Vec<(RepoId, PathBuf)> = {
+            let repos = self.repos.lock().expect("repo state mutex poisoned");
+            repos
+                .values()
+                .map(|r| (r.id.clone(), r.path.clone()))
+                .collect()
+        };
+        let fresh: Vec<(RepoId, Option<String>)> = snapshot
+            .into_iter()
+            .filter_map(|(id, path)| head_branch(&path).ok().map(|head| (id, head)))
+            .collect();
+
+        let mut repos = self.repos.lock().expect("repo state mutex poisoned");
+        for (id, head) in fresh {
+            if let Some(repo) = repos.get_mut(&id) {
+                repo.head_branch = head;
+            }
+        }
+    }
+
     pub fn remove(&self, id: &RepoId) {
         let mut repos = self.repos.lock().expect("repo state mutex poisoned");
         repos.remove(id);
@@ -254,6 +281,24 @@ mod tests {
         };
         names.sort_unstable();
         assert_eq!(names, sorted, "list() returns repos in name order");
+    }
+
+    #[test]
+    fn renaming_the_current_branch_updates_the_open_repo() {
+        let repo = FixtureRepo::new();
+        repo.commit("a.txt", "x", "Initial commit");
+        let app = AppState::with_in_memory_registry();
+        let opened = open_repo(repo.path()).expect("open");
+        let id = opened.id.clone();
+        app.insert(opened);
+
+        crate::core::branch::rename_branch(repo.path(), "main", "trunk").expect("rename");
+        app.refresh_head_branches();
+
+        assert_eq!(
+            app.get(&id).expect("still open").head_branch.as_deref(),
+            Some("trunk")
+        );
     }
 
     #[test]
