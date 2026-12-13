@@ -54,6 +54,7 @@ pub fn list_remotes(repo_path: &Path) -> Result<Vec<Remote>, GitError> {
 
 pub fn add_remote(repo_path: &Path, name: &str, url: &str) -> Result<(), GitError> {
     reject_option_like(name)?;
+    reject_case_only_clash(repo_path, name, None)?;
     run_git(repo_path, &["remote", "add", name, url])?;
     Ok(())
 }
@@ -67,8 +68,36 @@ pub fn remove_remote(repo_path: &Path, name: &str) -> Result<(), GitError> {
 pub fn rename_remote(repo_path: &Path, old: &str, new: &str) -> Result<(), GitError> {
     reject_option_like(old)?;
     reject_option_like(new)?;
+    reject_case_only_clash(repo_path, new, Some(old))?;
     run_git(repo_path, &["remote", "rename", old, new])?;
     Ok(())
+}
+
+/// Refuses a remote name that differs from an existing one only by letter case.
+///
+/// Git stores each remote's tracking refs under `refs/remotes/<name>/`, and on
+/// the case-insensitive filesystems that Windows and macOS use by default
+/// `Origin` and `origin` are the same folder, so the two remotes silently
+/// overwrite each other's branches. `except` is the remote being renamed,
+/// which may keep its own name with different casing.
+fn reject_case_only_clash(
+    repo_path: &Path,
+    name: &str,
+    except: Option<&str>,
+) -> Result<(), GitError> {
+    let existing = run_git(repo_path, &["remote"])?;
+    let clash = existing
+        .lines()
+        .map(str::trim)
+        .filter(|other| Some(*other) != except)
+        .find(|other| *other != name && other.eq_ignore_ascii_case(name));
+    match clash {
+        Some(other) => Err(GitError::ValidationError(format!(
+            "A remote named '{other}' already exists. Remote names that differ only in \
+             capital letters clash on Windows and macOS, so pick a different name."
+        ))),
+        None => Ok(()),
+    }
 }
 
 pub fn set_remote_url(repo_path: &Path, name: &str, url: &str) -> Result<(), GitError> {
@@ -162,7 +191,7 @@ pub struct RepoOrigin {
 /// - `https://user:token@github.com/owner/repo.git`
 pub fn parse_remote_url(url: &str) -> Option<RepoOrigin> {
     let trimmed = url.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || is_local_remote(trimmed) {
         return None;
     }
 
@@ -191,6 +220,29 @@ pub fn parse_remote_url(url: &str) -> Option<RepoOrigin> {
     }
 
     None
+}
+
+/// Whether `url` names a folder on this machine rather than a hosted
+/// repository, following git's own rules: a `file://` URL, or anything that
+/// is neither a `scheme://` URL nor scp-style `host:path`. Git only reads
+/// `host:path` when no `/` comes before the first `:`, and a Windows drive
+/// letter (`C:\repos\x`, `C:/repos/x`) is always a local path.
+fn is_local_remote(url: &str) -> bool {
+    if let Some(pos) = url.find("://") {
+        return url[..pos].eq_ignore_ascii_case("file");
+    }
+    let bytes = url.as_bytes();
+    let is_drive_letter = bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes.len() == 2 || bytes[2] == b'/' || bytes[2] == b'\\');
+    if is_drive_letter {
+        return true;
+    }
+    match url.find(':') {
+        Some(colon) => url[..colon].contains('/') || url[..colon].contains('\\'),
+        None => true,
+    }
 }
 
 /// Gets the `origin` remote URL for the repo at `repo_path` and parses its `{ owner, repo }`.
@@ -472,6 +524,45 @@ mod tests {
             parse_remote_url("https://user:token@github.com/Ayush442842q/PenguinGit.git").unwrap();
         assert_eq!(https3.owner, "Ayush442842q");
         assert_eq!(https3.repo, "PenguinGit");
+    }
+
+    #[test]
+    fn parse_remote_url_ignores_local_folders() {
+        for local in [
+            "/home/me/repos/project",
+            "../project",
+            "./owner/project",
+            "~/repos/project",
+            "owner/project",
+            "file:///home/me/repos/project.git",
+            "C:\\Users\\me\\repos\\project",
+            "C:/Users/me/repos/project",
+            "/srv/git:mirror/project.git",
+        ] {
+            assert_eq!(
+                parse_remote_url(local),
+                None,
+                "{local} is a local folder, not a hosted repository"
+            );
+        }
+        // A one-letter scp host is still a host, as long as no slash follows
+        // the colon the way it does in a drive path.
+        let short_host = parse_remote_url("g:owner/project.git").unwrap();
+        assert_eq!(short_host.owner, "owner");
+    }
+
+    #[test]
+    fn adding_a_remote_that_differs_only_in_case_is_refused() {
+        let repo = FixtureRepo::new();
+        repo.commit("a.txt", "x", "Initial commit");
+        add_remote(repo.path(), "origin", "https://example.com/a/b.git").expect("add origin");
+
+        let err = add_remote(repo.path(), "Origin", "https://example.com/c/d.git")
+            .expect_err("a case-only clash must be refused");
+        assert!(matches!(err, GitError::ValidationError(_)), "got {err:?}");
+
+        add_remote(repo.path(), "upstream", "https://example.com/c/d.git").expect("add upstream");
+        rename_remote(repo.path(), "upstream", "ORIGIN").expect_err("rename into a clash");
     }
 
     #[test]
