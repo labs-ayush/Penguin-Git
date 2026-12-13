@@ -48,6 +48,31 @@ struct CreatePrBody<'a> {
     base: &'a str,
 }
 
+/// Turns a failed GitHub response into a message that says what went wrong,
+/// using the `message` GitHub puts in its JSON error body (rate limits, bad
+/// tokens, missing repos) when there is one.
+fn describe_api_error(what: &str, status: reqwest::StatusCode, body: &str) -> String {
+    let detail = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.get("message")
+                .and_then(|m| m.as_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| body.trim().to_string());
+    if detail.is_empty() {
+        format!("Couldn't load {what} from GitHub ({status})")
+    } else {
+        format!("Couldn't load {what} from GitHub ({status}): {detail}")
+    }
+}
+
+async fn api_error(what: &str, res: reqwest::Response) -> String {
+    let status = res.status();
+    let body = res.text().await.unwrap_or_default();
+    describe_api_error(what, status, &body)
+}
+
 impl GithubClient {
     pub fn new(token: String) -> Result<Self, String> {
         let mut headers = HeaderMap::new();
@@ -111,7 +136,7 @@ impl GitHostClient for GithubClient {
             .map_err(|e| format!("HTTP error: {e}"))?;
 
         if !res.status().is_success() {
-            return Err(format!("GitHub API returned {}", res.status()));
+            return Err(api_error("pull requests", res).await);
         }
 
         let prs: Vec<GithubPullRequest> = res
@@ -236,8 +261,13 @@ impl GitHostClient for GithubClient {
             .await
             .map_err(|e| format!("HTTP error: {e}"))?;
 
+        // 410 Gone means the repository has issues turned off: no issues to
+        // show, not a failure.
+        if res.status() == reqwest::StatusCode::GONE {
+            return Ok(Vec::new());
+        }
         if !res.status().is_success() {
-            return Err(format!("GitHub API returned {}", res.status()));
+            return Err(api_error("issues", res).await);
         }
 
         let raw_issues: Vec<GithubIssue> = res
@@ -274,16 +304,10 @@ impl GitHostClient for GithubClient {
         owner: &str,
         repo: &str,
     ) -> Result<Vec<LaunchpadItem>, String> {
-        let mut all_items = Vec::new();
-
-        if let Ok(mut prs) = self.search_prs(owner, repo).await {
-            all_items.append(&mut prs);
-        }
-
-        if let Ok(mut issues) = self.get_issues(owner, repo).await {
-            all_items.append(&mut issues);
-        }
-
+        // Errors are passed on, so Launchpad can say what went wrong (an
+        // expired token, a rate limit) instead of showing an empty list.
+        let mut all_items = self.search_prs(owner, repo).await?;
+        all_items.append(&mut self.get_issues(owner, repo).await?);
         Ok(all_items)
     }
 }
@@ -306,6 +330,21 @@ mod tests {
         assert!(client.is_ok());
         let client = client.unwrap();
         assert_eq!(client.token, "ghp_test123");
+    }
+
+    #[test]
+    fn api_errors_say_what_github_said() {
+        let msg = describe_api_error(
+            "pull requests",
+            reqwest::StatusCode::FORBIDDEN,
+            r#"{"message":"API rate limit exceeded for user ID 1."}"#,
+        );
+        assert!(msg.contains("pull requests"), "{msg}");
+        assert!(msg.contains("403"), "{msg}");
+        assert!(msg.contains("API rate limit exceeded"), "{msg}");
+
+        let bare = describe_api_error("issues", reqwest::StatusCode::BAD_GATEWAY, "");
+        assert!(bare.contains("issues") && bare.contains("502"), "{bare}");
     }
 
     #[test]
