@@ -76,6 +76,28 @@ pub fn normalize_path(path: &Path) -> PathBuf {
     components.into_iter().collect()
 }
 
+/// Resolves `.` and `..` in a path that must stay inside the directory it is
+/// relative to. Returns `None` for a path that is absolute, carries a drive or
+/// root (`C:foo`, `\\foo` on Windows), climbs above its starting point, or
+/// names the directory itself.
+fn contained_relative_path(rel: &Path) -> Option<PathBuf> {
+    let mut parts: Vec<&std::ffi::OsStr> = Vec::new();
+    for component in rel.components() {
+        match component {
+            Component::Prefix(..) | Component::RootDir => return None,
+            Component::CurDir => {}
+            Component::ParentDir => {
+                parts.pop()?;
+            }
+            Component::Normal(part) => parts.push(part),
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts.into_iter().collect())
+}
+
 /// Resolves a merge conflict for a path by writing the merged `content` to the working tree file
 /// AND immediately running `git add -- <path>` to stage the resolution.
 pub fn resolve_conflict(cwd: &Path, relative_path: &str, content: &str) -> Result<(), GitError> {
@@ -87,18 +109,22 @@ pub fn resolve_conflict(cwd: &Path, relative_path: &str, content: &str) -> Resul
         });
     }
 
-    let canonical_cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
-    let full_path = cwd.join(rel_path);
-    let normalized_full_path = normalize_path(&canonical_cwd.join(rel_path));
-
-    if !normalized_full_path.starts_with(&canonical_cwd) {
+    // Resolve `.` and `..` in the relative path on its own, before it meets
+    // `cwd`. Joining it onto the canonical working directory first broke on
+    // Windows: `canonicalize` returns a `\\?\C:\...` path, and in a path of that
+    // form `/`, `.` and `..` are not special, so `nested/file.txt` became one
+    // odd file name and `../../outside.txt` slipped past the check.
+    let Some(clean_rel) = contained_relative_path(rel_path) else {
         return Err(GitError::CommandFailed {
             exit_code: None,
             stderr: format!(
                 "path traversal rejected: path {relative_path:?} escapes working directory"
             ),
         });
-    }
+    };
+
+    let canonical_cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    let full_path = cwd.join(&clean_rel);
 
     // Check parent directory canonical path if it exists on disk
     if let Some(parent) = full_path.parent() {
@@ -256,6 +282,21 @@ mod tests {
                 assert!(stderr.contains("path traversal rejected"));
             }
             other => panic!("expected CommandFailed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn contained_relative_paths_never_leave_their_directory() {
+        assert_eq!(
+            contained_relative_path(Path::new("a/./b/../c.txt")),
+            Some(PathBuf::from("a").join("c.txt"))
+        );
+        assert_eq!(contained_relative_path(Path::new("a/../../c.txt")), None);
+        assert_eq!(contained_relative_path(Path::new("a/..")), None);
+        assert_eq!(contained_relative_path(Path::new("")), None);
+        if cfg!(windows) {
+            assert_eq!(contained_relative_path(Path::new("C:evil.txt")), None);
+            assert_eq!(contained_relative_path(Path::new("\\evil.txt")), None);
         }
     }
 
