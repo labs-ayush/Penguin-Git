@@ -125,6 +125,7 @@ pub async fn github_create_pr(
 
 #[tauri::command]
 pub fn start_work_on_issue(
+    state: tauri::State<'_, crate::core::repo::AppState>,
     repo_path: String,
     number: u64,
     title: String,
@@ -132,9 +133,17 @@ pub fn start_work_on_issue(
     let path = PathBuf::from(&repo_path);
     let branch_name = slugify_issue_title(number, &title);
 
-    // Create branch and checkout
-    crate::core::branch::create_branch(&path, &branch_name, None).map_err(|e| e.to_string())?;
-    crate::core::branch::checkout(&path, &branch_name).map_err(|e| e.to_string())?;
+    // Recorded like any other checkout, so Undo can take the user back to the
+    // branch they were on before starting the issue.
+    let previous_ref = crate::core::undo::current_ref_for_journal(&path);
+
+    crate::core::branch::checkout_new(&path, &branch_name, None).map_err(|e| e.to_string())?;
+
+    state.get_journal(&repo_path).record(
+        crate::core::undo::ActionType::Checkout { previous_ref },
+        format!("Start work on issue #{number}"),
+    );
+    state.refresh_head_branches();
 
     Ok(branch_name)
 }
