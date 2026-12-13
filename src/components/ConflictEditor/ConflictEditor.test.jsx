@@ -1,6 +1,6 @@
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { ConflictEditor } from "./ConflictEditor";
+import { ConflictEditor, clearConflictDrafts } from "./ConflictEditor";
 import { setStore } from "../../test/helpers";
 import * as git from "../../services/tauriBridge";
 
@@ -17,6 +17,7 @@ describe("ConflictEditor Component", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    clearConflictDrafts();
     setStore({
       repo: MOCK_REPO,
       operationState: {
@@ -88,5 +89,43 @@ describe("ConflictEditor Component", () => {
     await waitFor(() => {
       expect(git.resolveConflict).toHaveBeenCalledWith("/mock/repo", "file.txt", "ours text");
     });
+  });
+
+  it("keeps unsaved edits through a refresh and after leaving the editor", async () => {
+    const { unmount } = render(<ConflictEditor path="file.txt" />);
+    const editor = await screen.findByDisplayValue("ours text");
+    fireEvent.change(editor, { target: { value: "my merged text" } });
+
+    // A refresh hands the store a new repo object for the same repo.
+    setStore({
+      repo: { ...MOCK_REPO },
+      operationState: {
+        kind: "merge",
+        headName: "feature",
+        onto: null,
+        conflictedPaths: ["file.txt"],
+      },
+    });
+    await waitFor(() => expect(screen.getByDisplayValue("my merged text")).toBeInTheDocument());
+
+    unmount();
+    render(<ConflictEditor path="file.txt" />);
+    expect(await screen.findByDisplayValue("my merged text")).toBeInTheDocument();
+  });
+
+  it("asks before aborting when there are unsaved edits", async () => {
+    vi.stubGlobal(
+      "confirm",
+      vi.fn(() => false)
+    );
+    render(<ConflictEditor path="file.txt" />);
+    const editor = await screen.findByDisplayValue("ours text");
+    fireEvent.change(editor, { target: { value: "my merged text" } });
+
+    fireEvent.click(screen.getByText("Abort"));
+
+    expect(confirm).toHaveBeenCalled();
+    expect(git.abortOperation).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 });

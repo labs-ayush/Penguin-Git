@@ -3,6 +3,24 @@ import { useRepoStore } from "../../store/repoStore";
 import * as git from "../../services/tauriBridge";
 import "./ConflictEditor.css";
 
+// Unsaved edits to the resolved result, per repo and file. They live outside
+// the component so that switching files, a background refresh, or leaving the
+// editor and coming back doesn't throw them away. An entry goes when that
+// file is saved, or when the operation is continued or aborted.
+const drafts = new Map();
+const draftKey = (repoId, path) => `${repoId}\u0000${path}`;
+
+function clearRepoDrafts(repoId) {
+  for (const key of [...drafts.keys()]) {
+    if (key.startsWith(`${repoId}\u0000`)) drafts.delete(key);
+  }
+}
+
+/** Test helper: forget every unsaved edit. */
+export function clearConflictDrafts() {
+  drafts.clear();
+}
+
 export function ConflictEditor({ path }) {
   const activeRepoId = useRepoStore((s) => s.activeRepoId);
   const slice = useRepoStore((s) => s.repos[activeRepoId]);
@@ -26,12 +44,14 @@ export function ConflictEditor({ path }) {
   const conflictedPaths = operationState?.conflictedPaths || [];
   const activePath = path || conflictedPaths[0];
 
+  const repoId = repo?.id;
+
   useEffect(() => {
-    if (!repo || !activePath) return;
+    if (!repoId || !activePath) return;
 
     let mounted = true;
     git
-      .readConflictStages(repo.id, activePath)
+      .readConflictStages(repoId, activePath)
       .then((data) => {
         if (!mounted) return;
         setStages({
@@ -43,19 +63,31 @@ export function ConflictEditor({ path }) {
           hasTheirs: data.hasTheirs ?? data.has_theirs ?? false,
         });
 
-        // Default resolved preview to ours if present, else theirs
-        setResolvedContent(data.ours || data.theirs || data.base || "");
+        // Keep any unsaved edit; otherwise start from ours, else theirs.
+        const draft = drafts.get(draftKey(repoId, activePath));
+        setResolvedContent(draft ?? (data.ours || data.theirs || data.base || ""));
       })
       .catch((err) => console.error("Failed to read conflict stages:", err));
 
     return () => {
       mounted = false;
     };
-  }, [repo, activePath]);
+    // Keyed on the repo's id, not the repo object: a refresh replaces the
+    // object, and re-reading the stages then wiped the user's edits.
+  }, [repoId, activePath]);
 
-  const handlePickOurs = () => setResolvedContent(stages.ours);
-  const handlePickTheirs = () => setResolvedContent(stages.theirs);
-  const handlePickBase = () => setResolvedContent(stages.base);
+  const editResolved = (text) => {
+    if (repoId && activePath) drafts.set(draftKey(repoId, activePath), text);
+    setResolvedContent(text);
+  };
+
+  const handlePickOurs = () => editResolved(stages.ours);
+  const handlePickTheirs = () => editResolved(stages.theirs);
+  const handlePickBase = () => editResolved(stages.base);
+
+  const unsavedCount = repoId
+    ? [...drafts.keys()].filter((key) => key.startsWith(`${repoId}\u0000`)).length
+    : 0;
 
   const handleSaveResolution = async () => {
     if (!repo || !activePath) return;
@@ -63,6 +95,7 @@ export function ConflictEditor({ path }) {
     try {
       // Must both write content AND execute git add
       await git.resolveConflict(repo.id, activePath, resolvedContent);
+      drafts.delete(draftKey(repo.id, activePath));
       await refresh();
     } catch (err) {
       console.error("Failed to resolve conflict:", err);
@@ -75,6 +108,7 @@ export function ConflictEditor({ path }) {
     if (!repo) return;
     try {
       await git.continueOperation(repo.id);
+      clearRepoDrafts(repo.id);
       await refresh();
       closeConflictEditor();
     } catch (err) {
@@ -84,8 +118,13 @@ export function ConflictEditor({ path }) {
 
   const handleAbort = async () => {
     if (!repo) return;
+    if (unsavedCount > 0) {
+      const files = unsavedCount === 1 ? "1 file" : `${unsavedCount} files`;
+      if (!confirm(`Abort and lose your unsaved edits in ${files}?`)) return;
+    }
     try {
       await git.abortOperation(repo.id);
+      clearRepoDrafts(repo.id);
       await refresh();
       closeConflictEditor();
     } catch (err) {
@@ -200,7 +239,7 @@ export function ConflictEditor({ path }) {
             <textarea
               className="pane-content"
               value={resolvedContent}
-              onChange={(e) => setResolvedContent(e.target.value)}
+              onChange={(e) => editResolved(e.target.value)}
               placeholder="Edit resolved content here..."
             />
           </div>
