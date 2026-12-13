@@ -55,12 +55,28 @@ impl Default for AppState {
 }
 
 fn default_db_path() -> PathBuf {
-    let base = std::env::var("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| std::env::temp_dir());
-    base.join(".config")
-        .join("penguingit")
-        .join("penguingit.db")
+    db_path_from_env(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
+}
+
+/// Where the registry database lives, given a way to read environment
+/// variables.
+///
+/// `HOME` keeps the location existing installs already use. Windows usually
+/// has no `HOME`, and falling straight back to the temp folder there meant the
+/// list of repositories could be wiped by a reboot or disk cleanup, so
+/// `APPDATA` (then `USERPROFILE`) comes next. The temp folder is only the last
+/// resort.
+fn db_path_from_env(var: impl Fn(&str) -> Option<String>) -> PathBuf {
+    let dir = if let Some(home) = var("HOME") {
+        PathBuf::from(home).join(".config").join("penguingit")
+    } else if let Some(app_data) = var("APPDATA") {
+        PathBuf::from(app_data).join("penguingit")
+    } else if let Some(profile) = var("USERPROFILE") {
+        PathBuf::from(profile).join(".config").join("penguingit")
+    } else {
+        std::env::temp_dir().join("penguingit")
+    };
+    dir.join("penguingit.db")
 }
 
 impl AppState {
@@ -281,6 +297,27 @@ mod tests {
         };
         names.sort_unstable();
         assert_eq!(names, sorted, "list() returns repos in name order");
+    }
+
+    #[test]
+    fn the_database_stays_out_of_the_temp_folder_on_windows() {
+        let windows = |name: &str| match name {
+            "APPDATA" => Some(r"C:\Users\me\AppData\Roaming".to_string()),
+            "USERPROFILE" => Some(r"C:\Users\me".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            db_path_from_env(windows),
+            PathBuf::from(r"C:\Users\me\AppData\Roaming")
+                .join("penguingit")
+                .join("penguingit.db")
+        );
+
+        let unix = |name: &str| (name == "HOME").then(|| "/home/me".to_string());
+        assert_eq!(
+            db_path_from_env(unix),
+            PathBuf::from("/home/me/.config/penguingit/penguingit.db")
+        );
     }
 
     #[test]
