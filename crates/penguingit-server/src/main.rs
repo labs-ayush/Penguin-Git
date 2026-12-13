@@ -191,4 +191,27 @@ mod tests {
             StatusCode::UNAUTHORIZED
         );
     }
+
+    #[tokio::test]
+    async fn answers_browser_preflight_requests() {
+        let mut router = app(test_state());
+        let request = Request::builder()
+            .method(Method::OPTIONS)
+            .uri("/api/workspaces")
+            .header("origin", "http://localhost:1420")
+            .header("access-control-request-method", "POST")
+            .header(
+                "access-control-request-headers",
+                "authorization, content-type",
+            )
+            .body(Body::empty())
+            .unwrap();
+        let response = router.call(request).await.unwrap();
+
+        assert!(response.status().is_success());
+        let headers = response.headers();
+        assert_eq!(headers["access-control-allow-origin"], "*");
+        assert!(headers.contains_key("access-control-allow-methods"));
+        assert!(headers.contains_key("access-control-allow-headers"));
+    }
 }
