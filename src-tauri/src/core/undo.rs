@@ -25,6 +25,11 @@ pub enum ActionType {
     },
     StashPop {
         stash_name: String,
+        /// Hash of the stash entry that was popped. Lets undo tell whether git
+        /// actually removed the entry; empty for snapshots journaled before
+        /// this field existed.
+        #[serde(default)]
+        stash_hash: String,
     },
     Checkout {
         previous_ref: String,
@@ -119,7 +124,20 @@ impl ActionJournal {
                     run_git(cwd, &["reset", "--hard", "ORIG_HEAD"])?;
                 }
             }
-            ActionType::StashPop { .. } => {
+            ActionType::StashPop { stash_hash, .. } => {
+                let stash_hash = stash_hash.clone();
+                // If the popped entry is still on the stack, git kept it (a pop
+                // that stopped on conflicts does that). Re-stashing the tree
+                // now would leave two copies of the same work, so refuse.
+                if !stash_hash.is_empty() && stash_still_present(cwd, &stash_hash) {
+                    self.history.lock().unwrap().push(snapshot);
+                    return Err(GitError::CommandFailed {
+                        exit_code: None,
+                        stderr: "Cannot undo stash pop: the stash entry is still on the stack \
+                                 (the pop did not complete). Resolve or reset the working tree instead."
+                            .into(),
+                    });
+                }
                 // stash pop -> re-stash working tree changes (best effort)
                 let _ = run_git(
                     cwd,
@@ -221,6 +239,13 @@ impl ActionJournal {
         let mut redo_lock = self.redo_stack.lock().unwrap();
         redo_lock.clear();
     }
+}
+
+/// True if a stash entry with `hash` is still on the stash stack.
+fn stash_still_present(cwd: &Path, hash: &str) -> bool {
+    run_git(cwd, &["stash", "list", "--format=%H"])
+        .map(|out| out.lines().any(|line| line.trim() == hash))
+        .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -421,5 +446,32 @@ mod tests {
             repo.git(&["rev-parse", "--abbrev-ref", "HEAD"]).trim(),
             "feature"
         );
+    }
+
+    #[test]
+    fn undo_of_a_conflicted_stash_pop_does_not_duplicate_the_stash() {
+        let repo = FixtureRepo::new();
+        repo.commit("a.txt", "base\n", "initial");
+        repo.write("a.txt", "stashed\n");
+        repo.git(&["stash", "push", "-m", "work"]);
+        let stash_hash = repo.git(&["rev-parse", "stash@{0}"]).trim().to_string();
+        repo.commit("a.txt", "committed\n", "conflicting commit");
+
+        // The pop stops on a conflict, so git keeps the stash entry.
+        let _ = crate::core::exec::run_git_raw(repo.path(), &["stash", "pop"]);
+
+        let journal = ActionJournal::new();
+        journal.record(
+            ActionType::StashPop {
+                stash_name: "stash@{0}".into(),
+                stash_hash,
+            },
+            "Pop stash@{0}",
+        );
+
+        assert!(journal.undo_latest(repo.path()).is_err());
+        let stashes = repo.git(&["stash", "list"]);
+        assert_eq!(stashes.lines().count(), 1, "no duplicate stash: {stashes}");
+        assert_eq!(journal.get_history().len(), 1, "snapshot kept for retry");
     }
 }
