@@ -33,4 +33,20 @@ describe("Workspaces", () => {
 
     expect(bridge.listWorkspaces).toHaveBeenCalledTimes(1);
   });
+
+  it("shows a renamed workspace's new name in the list", async () => {
+    render(<Workspaces />);
+    await screen.findByRole("heading", { name: /Frontend/ });
+
+    bridge.listWorkspaces.mockResolvedValue([{ ...WORKSPACES[0], name: "Web" }, WORKSPACES[1]]);
+    fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+    const input = screen.getByLabelText("Workspace name");
+    fireEvent.change(input, { target: { value: "  Web  " } });
+    fireEvent.submit(input.closest("form"));
+
+    await screen.findByRole("heading", { name: /Web/ });
+    expect(bridge.renameWorkspace).toHaveBeenCalledWith("ws1", "Web");
+    expect(screen.queryByText(/Frontend/)).not.toBeInTheDocument();
+    expect(screen.getAllByText(/Web/).length).toBeGreaterThanOrEqual(2);
+  });
 });

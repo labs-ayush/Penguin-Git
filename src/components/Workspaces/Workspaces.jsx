@@ -4,6 +4,7 @@ import {
   listWorkspaces,
   createWorkspace,
   deleteWorkspace,
+  renameWorkspace,
   listWorkspaceRepos,
   addRepoToWorkspace,
   removeRepoFromWorkspace,
@@ -20,6 +21,7 @@ export default function Workspaces({ onOpenRepo, _isCloudConfigured = false, onS
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [shareSuccess, setShareSuccess] = useState("");
+  const [renamingTo, setRenamingTo] = useState(null);
 
   const fetchWorkspaces = async () => {
     const list = await listWorkspaces();
@@ -102,6 +104,21 @@ export default function Workspaces({ onOpenRepo, _isCloudConfigured = false, onS
     }
   };
 
+  const handleRenameWorkspace = async (e) => {
+    e.preventDefault();
+    const name = (renamingTo || "").trim();
+    if (!selectedWsId || !name) return;
+    try {
+      await renameWorkspace(selectedWsId, name);
+      setRenamingTo(null);
+      // Re-read the list so the left-hand list and the header both show the
+      // new name.
+      await fetchWorkspaces();
+    } catch (err) {
+      setError(`Failed to rename workspace: ${err.message || String(err)}`);
+    }
+  };
+
   const handleAddRepo = async (repoId) => {
     if (!selectedWsId) return;
     try {
@@ -176,7 +193,10 @@ export default function Workspaces({ onOpenRepo, _isCloudConfigured = false, onS
                 <div
                   key={ws.id}
                   className={`workspace-item ${selectedWsId === ws.id ? "active" : ""}`}
-                  onClick={() => setSelectedWsId(ws.id)}
+                  onClick={() => {
+                    setSelectedWsId(ws.id);
+                    setRenamingTo(null);
+                  }}
                 >
                   <span className="workspace-name truncate">📁 {ws.name}</span>
                   <button
@@ -201,18 +221,48 @@ export default function Workspaces({ onOpenRepo, _isCloudConfigured = false, onS
             <>
               <div className="workspace-header">
                 <div>
-                  <h3>📁 {selectedWs.name}</h3>
+                  {renamingTo !== null ? (
+                    <form className="workspace-rename-form" onSubmit={handleRenameWorkspace}>
+                      <input
+                        type="text"
+                        className="workspace-input"
+                        aria-label="Workspace name"
+                        value={renamingTo}
+                        autoFocus
+                        onChange={(e) => setRenamingTo(e.target.value)}
+                        onKeyDown={(e) => e.key === "Escape" && setRenamingTo(null)}
+                      />
+                      <button
+                        type="submit"
+                        className="btn-primary-sm"
+                        disabled={!renamingTo.trim()}
+                      >
+                        Save
+                      </button>
+                    </form>
+                  ) : (
+                    <h3>📁 {selectedWs.name}</h3>
+                  )}
                   <span className="text-dim text-xs">
                     Created {new Date(selectedWs.createdAt).toLocaleDateString()}
                   </span>
                 </div>
-                <button
-                  className="btn-secondary-sm"
-                  onClick={() => handleShareToCloud(selectedWs)}
-                  title="Share workspace to Cloud backend"
-                >
-                  ☁️ Share to Cloud
-                </button>
+                <div className="workspace-header-actions">
+                  <button
+                    className="btn-secondary-sm"
+                    onClick={() => setRenamingTo(selectedWs.name)}
+                    title="Rename workspace"
+                  >
+                    Rename
+                  </button>
+                  <button
+                    className="btn-secondary-sm"
+                    onClick={() => handleShareToCloud(selectedWs)}
+                    title="Share workspace to Cloud backend"
+                  >
+                    ☁️ Share to Cloud
+                  </button>
+                </div>
               </div>
 
               <div className="workspace-section">

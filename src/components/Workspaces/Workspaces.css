@@ -130,6 +130,17 @@
   padding-bottom: 1rem;
 }
 
+.workspace-header-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.workspace-rename-form {
+  display: flex;
+  gap: 0.5rem;
+  margin-bottom: 0.25rem;
+}
+
 .workspace-header h3 {
   margin: 0 0 0.25rem 0;
   font-size: 1.25rem;
