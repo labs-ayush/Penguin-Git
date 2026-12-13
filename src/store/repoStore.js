@@ -412,6 +412,10 @@ export const useRepoStore = create((set, get) => ({
     if (!targetRepoId) return false;
     const targetSlice = get().repos[targetRepoId];
     if (!targetSlice || !targetSlice.repo) return false;
+    // One git operation at a time. Buttons disable themselves while busy, but
+    // only after React re-renders, so a fast double-click (say on Discard) can
+    // get a second call in first. Refuse it here.
+    if (get().busy) return false;
 
     set({ busy: true, error: null });
     try {

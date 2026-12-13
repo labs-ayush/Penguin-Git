@@ -194,6 +194,26 @@ describe("repoStore", () => {
     expect(git.getStatus).toHaveBeenCalledWith("/repo");
   });
 
+  it("runs only one operation at a time, so a double-click can't discard twice", async () => {
+    await openFixtureRepo();
+    let finish;
+    const discard = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        })
+    );
+
+    const first = useRepoStore.getState().run(discard);
+    const second = await useRepoStore.getState().run(discard);
+    finish();
+
+    expect(second).toBe(false);
+    expect(await first).toBe(true);
+    expect(discard).toHaveBeenCalledTimes(1);
+    expect(useRepoStore.getState().busy).toBe(false);
+  });
+
   it("shows an undo toast and refreshes when an MCP tool changes the repo", async () => {
     let mcpHandler;
     git.onRepoChanged.mockResolvedValue(() => {});
