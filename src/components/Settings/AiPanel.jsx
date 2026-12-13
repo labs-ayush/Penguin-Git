@@ -66,11 +66,14 @@ export default function AiPanel() {
     }
   };
 
+  const activeModel = (isCustomModel ? customModel : model).trim();
+  const modelMissing = activeModel === "";
+
   const handleTestConnection = async () => {
+    if (modelMissing) return;
     setTesting(true);
     setStatusMessage(null);
     try {
-      const activeModel = isCustomModel ? customModel : model;
       await testAiConnection(provider, activeModel, apiKey || undefined);
       setStatusMessage({ type: "success", text: "✓ Connection successful! API key is valid." });
     } catch (err) {
@@ -85,10 +88,13 @@ export default function AiPanel() {
 
   const handleSave = async (e) => {
     e?.preventDefault();
+    if (modelMissing) {
+      setStatusMessage({ type: "error", text: "Enter a model name before saving." });
+      return;
+    }
     setSaving(true);
     setStatusMessage(null);
     try {
-      const activeModel = isCustomModel ? customModel : model;
       const res = await saveAiConfig(provider, activeModel, apiKey || undefined);
       setHasKey(!!res?.has_key);
       setApiKey("");
@@ -165,7 +171,11 @@ export default function AiPanel() {
             placeholder="Enter custom model identifier (e.g. claude-3-haiku-20240307)"
             value={customModel}
             onChange={(e) => setCustomModel(e.target.value)}
+            aria-invalid={modelMissing}
           />
+        )}
+        {isCustomModel && modelMissing && (
+          <span className="ai-field-hint">Enter a model name to use a custom model.</span>
         )}
       </div>
 
@@ -194,12 +204,12 @@ export default function AiPanel() {
         <button
           type="button"
           className="btn-secondary"
-          disabled={testing || saving || (!hasKey && !apiKey)}
+          disabled={testing || saving || modelMissing || (!hasKey && !apiKey)}
           onClick={handleTestConnection}
         >
           {testing ? "Testing…" : "Test Connection"}
         </button>
-        <button type="submit" className="btn-primary" disabled={saving || testing}>
+        <button type="submit" className="btn-primary" disabled={saving || testing || modelMissing}>
           {saving ? "Saving…" : "Save Configuration"}
         </button>
       </div>
