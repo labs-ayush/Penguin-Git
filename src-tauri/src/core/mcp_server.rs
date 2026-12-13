@@ -186,26 +186,32 @@ impl PenguinMcpServer {
         serde_json::to_string_pretty(&status).map_err(|e| e.to_string())
     }
 
-    #[tool(description = "Get diff for a file or the entire repository")]
+    #[tool(
+        description = "Get the uncommitted changes to one file or the whole repository (set staged to see what is staged instead). Returns a JSON array with one entry per file: oldPath, newPath, status (added, deleted, renamed, copied or modified), binary, additions, deletions and hunks; each hunk has oldStart, oldLines, newStart, newLines, section and lines of kind context, add or remove."
+    )]
     pub async fn git_diff(&self, params: Parameters<GitDiffArgs>) -> Result<String, String> {
         let args = params.0;
         let path = Path::new(&args.repo_path);
         let staged = args.staged.unwrap_or(false);
-        if let Some(file_path) = args.path {
-            diff::diff_file(path, &file_path, staged).map_err(|e| e.to_string())
+        let raw = if let Some(file_path) = args.path {
+            diff::diff_file(path, &file_path, staged).map_err(|e| e.to_string())?
         } else {
-            diff::diff_repo(path, staged).map_err(|e| e.to_string())
-        }
+            diff::diff_repo(path, staged).map_err(|e| e.to_string())?
+        };
+        serde_json::to_string_pretty(&diff::parse_unified_diff(&raw)).map_err(|e| e.to_string())
     }
 
-    #[tool(description = "Get diff of a specific commit")]
+    #[tool(
+        description = "Get the changes a commit made. Returns the same JSON shape as git_diff: one entry per file with its paths, status, counts and hunks."
+    )]
     pub async fn git_commit_diff(
         &self,
         params: Parameters<GitCommitDiffArgs>,
     ) -> Result<String, String> {
         let args = params.0;
         let path = Path::new(&args.repo_path);
-        diff::diff_commit(path, &args.hash).map_err(|e| e.to_string())
+        let raw = diff::diff_commit(path, &args.hash).map_err(|e| e.to_string())?;
+        serde_json::to_string_pretty(&diff::parse_unified_diff(&raw)).map_err(|e| e.to_string())
     }
 
     #[tool(description = "Stage a file for commit")]
@@ -394,6 +400,29 @@ mod tests {
         assert!(mcp_ipc::is_embedded_enabled());
         mcp_ipc::set_embedded_enabled(false);
         assert!(!mcp_ipc::is_embedded_enabled());
+    }
+
+    #[tokio::test]
+    async fn git_diff_returns_structured_json() {
+        let fixture = FixtureRepo::new();
+        fixture.commit("file.txt", "hello\n", "initial commit");
+        fixture.write("file.txt", "goodbye\n");
+
+        let server = PenguinMcpServer::new();
+        let json = server
+            .git_diff(Parameters(GitDiffArgs {
+                repo_path: fixture.path().to_string_lossy().to_string(),
+                path: None,
+                staged: None,
+            }))
+            .await
+            .expect("git_diff");
+
+        let files: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
+        assert_eq!(files[0]["newPath"], "file.txt");
+        assert_eq!(files[0]["status"], "modified");
+        assert_eq!(files[0]["hunks"][0]["lines"][0]["kind"], "remove");
+        assert_eq!(files[0]["hunks"][0]["lines"][1]["content"], "goodbye");
     }
 
     #[tokio::test]
