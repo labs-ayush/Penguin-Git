@@ -194,6 +194,29 @@ describe("repoStore", () => {
     expect(git.getStatus).toHaveBeenCalledWith("/repo");
   });
 
+  it("shows an undo toast and refreshes when an MCP tool changes the repo", async () => {
+    let mcpHandler;
+    git.onRepoChanged.mockResolvedValue(() => {});
+    git.onMcpEvent.mockImplementation((handler) => {
+      mcpHandler = handler;
+      return Promise.resolve(() => {});
+    });
+
+    await subscribeToRepoChanges();
+    await openFixtureRepo();
+    git.getStatus.mockClear();
+
+    expect(() =>
+      mcpHandler({ payload: { tool: "git_commit", toast: "Committed via MCP" } })
+    ).not.toThrow();
+
+    expect(useRepoStore.getState().undoToast).toEqual({
+      message: "Committed via MCP",
+      undone: false,
+    });
+    expect(git.getStatus).toHaveBeenCalledWith("/repo");
+  });
+
   it("triggerUndo and triggerRedo invoke backend git services and set toast state", async () => {
     await openFixtureRepo();
 

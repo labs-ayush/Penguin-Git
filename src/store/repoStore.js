@@ -447,7 +447,7 @@ export async function subscribeToRepoChanges() {
   const unlistenMcp = await git.onMcpEvent((event) => {
     const payload = event?.payload;
     if (payload?.toast) {
-      useRepoStore.getState().showUndoToast(payload.toast, payload.tool || "mcp", false);
+      useRepoStore.getState().setUndoToast({ message: payload.toast, undone: false });
     }
     useRepoStore.getState().refresh();
   });
