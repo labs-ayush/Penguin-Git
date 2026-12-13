@@ -109,6 +109,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         rate_limiter: auth::RateLimiter::new(5, std::time::Duration::from_secs(10)),
     });
 
+    // Clear out expired login tokens now and then, so the table doesn't
+    // keep every token ever issued.
+    let purge_db = state.db.clone();
+    tokio::spawn(async move {
+        let mut every_hour = tokio::time::interval(std::time::Duration::from_secs(60 * 60));
+        loop {
+            every_hour.tick().await;
+            match auth::purge_expired_tokens(&purge_db).await {
+                Ok(0) => {}
+                Ok(removed) => tracing::info!("Removed {removed} expired login tokens"),
+                Err(e) => tracing::warn!("Couldn't remove expired login tokens: {e}"),
+            }
+        }
+    });
+
     let app = app(state);
 
     let port: u16 = std::env::var("PORT")
