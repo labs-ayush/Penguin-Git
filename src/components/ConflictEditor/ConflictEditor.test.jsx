@@ -128,4 +128,43 @@ describe("ConflictEditor Component", () => {
     expect(git.abortOperation).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
   });
+
+  it("scrolls ours, base and theirs together", async () => {
+    const { container } = render(<ConflictEditor path="file.txt" />);
+    await screen.findByDisplayValue("ours text");
+    const panes = [...container.querySelectorAll(".pane-side")];
+    // jsdom has no layout, so give each pane a plain scroll position.
+    for (const pane of panes) {
+      let top = 0;
+      let left = 0;
+      Object.defineProperty(pane, "scrollTop", {
+        get: () => top,
+        set: (v) => {
+          top = v;
+        },
+      });
+      Object.defineProperty(pane, "scrollLeft", {
+        get: () => left,
+        set: (v) => {
+          left = v;
+        },
+      });
+    }
+    const [ours, base, theirs] = panes;
+
+    ours.scrollTop = 120;
+    ours.scrollLeft = 30;
+    fireEvent.scroll(ours);
+
+    expect(base.scrollTop).toBe(120);
+    expect(theirs.scrollTop).toBe(120);
+    expect(theirs.scrollLeft).toBe(30);
+
+    // A shorter pane can't scroll as far; the browser clamps it and fires a
+    // scroll event. That echo must not drag the other panes back.
+    base.scrollTop = 80;
+    fireEvent.scroll(base);
+    expect(ours.scrollTop).toBe(120);
+    expect(theirs.scrollTop).toBe(120);
+  });
 });

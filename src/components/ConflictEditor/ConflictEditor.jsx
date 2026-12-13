@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRepoStore } from "../../store/repoStore";
 import * as git from "../../services/tauriBridge";
 import "./ConflictEditor.css";
@@ -75,6 +75,28 @@ export function ConflictEditor({ path }) {
     // Keyed on the repo's id, not the repo object: a refresh replaces the
     // object, and re-reading the stages then wiped the user's edits.
   }, [repoId, activePath]);
+
+  // Ours, base and theirs scroll together so the same lines stay side by
+  // side. When one pane is scrolled, the others are moved to match; the
+  // scroll events those moves cause are ignored, otherwise a shorter pane
+  // (which can't scroll as far) would drag the others back.
+  const oursPane = useRef(null);
+  const basePane = useRef(null);
+  const theirsPane = useRef(null);
+  const movedByUs = useRef(new Set());
+  const syncScroll = (event) => {
+    const source = event.currentTarget;
+    if (movedByUs.current.delete(source)) return;
+    for (const pane of [oursPane.current, basePane.current, theirsPane.current]) {
+      if (!pane || pane === source) continue;
+      const before = [pane.scrollTop, pane.scrollLeft];
+      pane.scrollTop = source.scrollTop;
+      pane.scrollLeft = source.scrollLeft;
+      if (pane.scrollTop !== before[0] || pane.scrollLeft !== before[1]) {
+        movedByUs.current.add(pane);
+      }
+    }
+  };
 
   const editResolved = (text) => {
     if (repoId && activePath) drafts.set(draftKey(repoId, activePath), text);
@@ -201,7 +223,9 @@ export function ConflictEditor({ path }) {
                 Pick Ours
               </button>
             </div>
-            <pre className="pane-content">{stages.ours}</pre>
+            <pre className="pane-content pane-side" ref={oursPane} onScroll={syncScroll}>
+              {stages.ours}
+            </pre>
           </div>
 
           <div className="pane">
@@ -211,7 +235,9 @@ export function ConflictEditor({ path }) {
                 Pick Base
               </button>
             </div>
-            <pre className="pane-content">{stages.base}</pre>
+            <pre className="pane-content pane-side" ref={basePane} onScroll={syncScroll}>
+              {stages.base}
+            </pre>
           </div>
 
           <div className="pane">
@@ -221,7 +247,9 @@ export function ConflictEditor({ path }) {
                 Pick Theirs
               </button>
             </div>
-            <pre className="pane-content">{stages.theirs}</pre>
+            <pre className="pane-content pane-side" ref={theirsPane} onScroll={syncScroll}>
+              {stages.theirs}
+            </pre>
           </div>
 
           <div className="pane pane-resolved">
