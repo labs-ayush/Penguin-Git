@@ -129,6 +129,11 @@ function BranchRow({ branch, busy, run, onExplainBranch, onGeneratePr }) {
   );
 }
 
+// Git lists refs in byte order, so "Zeta" sorts before "alpha" and "v10"
+// before "v2". Sort the way people read: ignoring case, numbers by value.
+const nameCollator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
+const sortByName = (list) => [...list].sort((a, b) => nameCollator.compare(a.name, b.name));
+
 export default function BranchPanel({ filter = "" }) {
   const activeRepoId = useRepoStore((s) => s.activeRepoId);
   const branches = useRepoStore((s) => s.repos[activeRepoId]?.branches || []);
@@ -143,8 +148,8 @@ export default function BranchPanel({ filter = "" }) {
   const [remoteExpanded, setRemoteExpanded] = useState(true);
 
   const query = filter.trim().toLowerCase();
-  const allLocal = branches.filter((b) => !b.isRemote);
-  const allRemote = branches.filter((b) => b.isRemote);
+  const allLocal = sortByName(branches.filter((b) => !b.isRemote));
+  const allRemote = sortByName(branches.filter((b) => b.isRemote));
 
   const local = query ? allLocal.filter((b) => b.name.toLowerCase().includes(query)) : allLocal;
   const remote = query ? allRemote.filter((b) => b.name.toLowerCase().includes(query)) : allRemote;
