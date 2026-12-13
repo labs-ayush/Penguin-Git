@@ -39,8 +39,8 @@ export default function Workspaces({ onOpenRepo, _isCloudConfigured = false, onS
         const list = await listWorkspaces();
         if (active) {
           setWorkspaces(list);
-          if (list.length > 0 && !selectedWsId) {
-            setSelectedWsId(list[0].id);
+          if (list.length > 0) {
+            setSelectedWsId((current) => current ?? list[0].id);
           }
         }
       } catch (err) {
@@ -53,7 +53,9 @@ export default function Workspaces({ onOpenRepo, _isCloudConfigured = false, onS
     return () => {
       active = false;
     };
-  }, [selectedWsId]);
+    // Load the list once. Picking a workspace only changes which repos are
+    // shown, so it must not fetch the whole list again.
+  }, []);
 
   useEffect(() => {
     let active = true;
