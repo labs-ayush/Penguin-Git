@@ -39,12 +39,18 @@ impl ServerHandler for PenguinMcpServer {
     }
 }
 
+/// Page size for `git_log` when the caller doesn't give a limit.
+const DEFAULT_LOG_LIMIT: usize = 500;
+
 // -- Input Schemas -----------------------------------------------------------
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct GitLogArgs {
     pub repo_path: String,
+    /// Maximum commits to return (default 500).
     pub limit: Option<usize>,
+    /// Commits to skip from the newest, for reading long histories page by page.
+    pub skip: Option<usize>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -160,12 +166,15 @@ pub struct GitDiscardFileChangesArgs {
 
 #[tool_router(router = tool_router)]
 impl PenguinMcpServer {
-    #[tool(description = "Get commit history log for a repository")]
+    #[tool(
+        description = "Get commit history log for a repository, newest first. Returns up to `limit` commits (default 500); pass `skip` to read further pages of a long history."
+    )]
     pub async fn git_log(&self, params: Parameters<GitLogArgs>) -> Result<String, String> {
         let args = params.0;
         let path = Path::new(&args.repo_path);
-        let limit = args.limit.unwrap_or(500);
-        let commits = log::get_log(path, limit).map_err(|e| e.to_string())?;
+        let limit = args.limit.unwrap_or(DEFAULT_LOG_LIMIT);
+        let skip = args.skip.unwrap_or(0);
+        let commits = log::get_log_page(path, skip, limit).map_err(|e| e.to_string())?;
         serde_json::to_string_pretty(&commits).map_err(|e| e.to_string())
     }
 
@@ -407,6 +416,7 @@ mod tests {
             .git_log(Parameters(GitLogArgs {
                 repo_path: fixture.path().to_string_lossy().to_string(),
                 limit: Some(10),
+                skip: None,
             }))
             .await;
 
