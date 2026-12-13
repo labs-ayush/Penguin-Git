@@ -135,6 +135,34 @@ describe("DiffViewer", () => {
       await waitFor(() => expect(screen.getByText("+new line")).toBeInTheDocument());
     });
 
+    it("blames a drilled-into file as it was at that commit", async () => {
+      bridge.getCommitDiff.mockResolvedValue(SAMPLE_DIFF);
+      bridge.getCommitDetails.mockResolvedValue(DETAILS);
+      bridge.getCommitFileDiff.mockResolvedValue("diff --git a/src/a.rs b/src/a.rs\n+scoped");
+      bridge.getBlame.mockResolvedValue([
+        {
+          hash: "abcdef1234567890",
+          authorName: "Ada Lovelace",
+          timestamp: 1_700_000_000,
+          lineNumber: 1,
+          content: "line as of this commit",
+          summary: "Subject line",
+        },
+      ]);
+      setStore({ selectedCommit: "abcdef1234" });
+
+      render(<DiffViewer />);
+      await waitFor(() => expect(screen.getByText("src/a.rs")).toBeInTheDocument());
+      expect(screen.queryByText("Blame")).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByText("src/a.rs"));
+      await waitFor(() => expect(screen.getByText("+scoped")).toBeInTheDocument());
+
+      fireEvent.click(screen.getByText("Blame"));
+      await waitFor(() => expect(screen.getByText("line as of this commit")).toBeInTheDocument());
+      expect(bridge.getBlame).toHaveBeenCalledWith("/repo", "src/a.rs", "abcdef1234");
+    });
+
     it("copies the full hash to the clipboard", async () => {
       Object.assign(navigator, { clipboard: { writeText: vi.fn(() => Promise.resolve()) } });
       bridge.getCommitDiff.mockResolvedValue(SAMPLE_DIFF);
@@ -273,7 +301,7 @@ describe("DiffViewer", () => {
       expect(screen.getByText("Ada Lovelace")).toBeInTheDocument();
     });
 
-    it("offers no tabs for a commit, which has no history or blame", async () => {
+    it("offers no tabs for a whole commit, which has no history or blame", async () => {
       bridge.getCommitDiff.mockResolvedValue(SAMPLE_DIFF);
       setStore({ selectedCommit: "abcdef1234", selectedFile: null });
 

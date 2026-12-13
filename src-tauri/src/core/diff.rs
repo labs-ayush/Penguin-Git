@@ -119,7 +119,25 @@ pub struct BlameLine {
 /// line is self-contained and we never have to carry state across git's
 /// abbreviated repeat-blocks.
 pub fn blame(repo_path: &Path, path: &str) -> Result<Vec<BlameLine>, GitError> {
-    let raw = run_git(repo_path, &["blame", "--line-porcelain", "--", path])?;
+    blame_at(repo_path, path, None)
+}
+
+/// Per-line authorship for a file as it was at `rev` (a commit, branch or
+/// tag), or the working copy when `rev` is `None`. Lets a history view blame
+/// the version the user is looking at rather than today's file.
+pub fn blame_at(
+    repo_path: &Path,
+    path: &str,
+    rev: Option<&str>,
+) -> Result<Vec<BlameLine>, GitError> {
+    let mut args = vec!["blame", "--line-porcelain"];
+    if let Some(rev) = rev.filter(|r| !r.trim().is_empty()) {
+        reject_option_like(rev)?;
+        args.push(rev);
+    }
+    args.push("--");
+    args.push(path);
+    let raw = run_git(repo_path, &args)?;
     Ok(parse_blame(&raw))
 }
 
@@ -481,5 +499,26 @@ mod tests {
         let diff = diff_file(repo.path(), "a.txt", false).expect("diff");
 
         assert!(diff.trim().is_empty(), "got: {diff}");
+    }
+
+    #[test]
+    fn blame_at_a_commit_reads_that_version_of_the_file() {
+        let repo = FixtureRepo::new();
+        let first = repo.commit("a.txt", "old line\n", "first");
+        repo.commit("a.txt", "new line\n", "second");
+
+        let now = blame_at(repo.path(), "a.txt", None).expect("blame now");
+        let then = blame_at(repo.path(), "a.txt", Some(&first)).expect("blame then");
+
+        assert_eq!(now[0].content, "new line");
+        assert_eq!(then[0].content, "old line");
+        assert_eq!(then[0].hash, first);
+    }
+
+    #[test]
+    fn blame_at_rejects_option_like_revisions() {
+        let repo = FixtureRepo::new();
+        repo.commit("a.txt", "x\n", "first");
+        assert!(blame_at(repo.path(), "a.txt", Some("--reverse")).is_err());
     }
 }

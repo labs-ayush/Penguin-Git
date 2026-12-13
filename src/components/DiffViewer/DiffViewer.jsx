@@ -11,6 +11,13 @@ const TABS = [
   { id: "blame", label: "Blame" },
 ];
 
+// Tabs for a file drilled into from a commit: its change in that commit, or
+// who wrote each line as of that commit.
+const COMMIT_FILE_TABS = [
+  { id: "diff", label: "Diff" },
+  { id: "blame", label: "Blame" },
+];
+
 /** Classifies a unified-diff line for colouring. */
 function lineClass(line) {
   if (line.startsWith("+++") || line.startsWith("---")) return "diff-meta";
@@ -398,6 +405,16 @@ export default function DiffViewer() {
 
     const load = async () => {
       try {
+        if (selection.kind === "commit" && commitFilePath && tab === "blame") {
+          // Blame the file as it was at this commit, not the working copy.
+          const [blame, details] = await Promise.all([
+            git.getBlame(repo.path, commitFilePath, selection.hash),
+            git.getCommitDetails(repo.path, selection.hash),
+          ]);
+          if (!cancelled) setContent({ key: targetKey, diff: "", history: [], blame, details });
+          return;
+        }
+
         if (selection.kind === "commit") {
           const [diff, details] = await Promise.all([
             commitFilePath
@@ -462,6 +479,8 @@ export default function DiffViewer() {
   }
 
   const isFile = target.kind === "file";
+  const headerTabs = isFile ? TABS : commitFilePath ? COMMIT_FILE_TABS : null;
+  const showCommitBlame = !isFile && commitFilePath && tab === "blame";
 
   return (
     <div className="diff-viewer panel">
@@ -469,9 +488,9 @@ export default function DiffViewer() {
         <span className="section-label truncate">
           {isFile ? target.path : `Commit ${target.hash.slice(0, 7)}`}
         </span>
-        {isFile && (
+        {headerTabs && (
           <div className="diff-tabs">
-            {TABS.map((t) => (
+            {headerTabs.map((t) => (
               <button
                 key={t.id}
                 className={`ghost${tab === t.id ? " active" : ""}`}
@@ -503,12 +522,16 @@ export default function DiffViewer() {
                 }
               />
             )}
-            <UnifiedDiff
-              text={fresh.diff}
-              filePath={isFile ? target.path : null}
-              canStageHunks={isFile && !target.staged}
-              onStageHunk={(patch) => useRepoStore.getState().stageHunk(patch)}
-            />
+            {showCommitBlame ? (
+              <BlameView lines={fresh.blame} />
+            ) : (
+              <UnifiedDiff
+                text={fresh.diff}
+                filePath={isFile ? target.path : null}
+                canStageHunks={isFile && !target.staged}
+                onStageHunk={(patch) => useRepoStore.getState().stageHunk(patch)}
+              />
+            )}
           </>
         ) : tab === "history" ? (
           <HistoryView commits={fresh.history} onSelect={selectCommit} />
