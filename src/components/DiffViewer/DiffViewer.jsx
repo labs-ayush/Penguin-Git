@@ -25,7 +25,21 @@ function lineClass(line) {
   if (line.startsWith("+")) return "diff-add";
   if (line.startsWith("-")) return "diff-del";
   if (line.startsWith("diff ") || line.startsWith("index ")) return "diff-meta";
+  // "\ No newline at end of file" belongs to the line above it, not the file.
+  if (line.startsWith("\\")) return "diff-meta";
   return "diff-context";
+}
+
+/**
+ * Splits a unified diff into lines. Git ends its output with a newline, which
+ * a plain split turns into a phantom empty line; staged inside a hunk, that
+ * blank reads as an extra context line and the patch no longer applies.
+ */
+function splitDiffLines(text) {
+  if (!text) return [];
+  const lines = text.split("\n");
+  if (lines[lines.length - 1] === "") lines.pop();
+  return lines;
 }
 
 const DIFF_LINE_HEIGHT = 20;
@@ -40,7 +54,7 @@ const DIFF_LINE_HEIGHT = 20;
  */
 function UnifiedDiff({ text, filePath, canStageHunks, onStageHunk }) {
   const scrollRef = useRef(null);
-  const lines = useMemo(() => (text ? text.split("\n") : []), [text]);
+  const lines = useMemo(() => splitDiffLines(text), [text]);
 
   const virtualizer = useVirtualizer({
     count: lines.length,

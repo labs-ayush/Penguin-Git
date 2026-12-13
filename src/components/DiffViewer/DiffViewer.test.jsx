@@ -253,6 +253,39 @@ describe("DiffViewer", () => {
         );
       });
     });
+
+    it("stages a hunk whose last line has no trailing newline as git printed it", async () => {
+      const NO_NEWLINE_DIFF =
+        [
+          "diff --git a/a.txt b/a.txt",
+          "index 111..222 100644",
+          "--- a/a.txt",
+          "+++ b/a.txt",
+          "@@ -1 +1 @@",
+          "-old line",
+          "\\ No newline at end of file",
+          "+new line",
+          "\\ No newline at end of file",
+        ].join("\n") + "\n";
+
+      bridge.getFileDiff.mockResolvedValue(NO_NEWLINE_DIFF);
+      setStore({ selectedFile: { path: "a.txt", staged: false, untracked: false } });
+
+      render(<DiffViewer />);
+
+      await waitFor(() => expect(screen.getByText("+ Stage Hunk")).toBeInTheDocument());
+      const markers = screen.getAllByText("\\ No newline at end of file");
+      expect(markers).toHaveLength(2);
+      for (const marker of markers) {
+        expect(marker.closest(".diff-line")).toHaveClass("diff-meta");
+      }
+
+      fireEvent.click(screen.getByText("+ Stage Hunk"));
+
+      await waitFor(() =>
+        expect(bridge.gitStageHunk).toHaveBeenCalledWith("/repo", NO_NEWLINE_DIFF)
+      );
+    });
   });
 
   describe("tabs", () => {
