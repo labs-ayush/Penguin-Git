@@ -107,7 +107,10 @@ pub struct GitPushArgs {
     pub repo_path: String,
     pub remote: Option<String>,
     pub branch: Option<String>,
+    /// Overwrite the remote branch (uses `--force-with-lease`).
     pub force: Option<bool>,
+    /// Set the pushed branch's upstream (`-u`).
+    pub set_upstream: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -266,8 +269,15 @@ impl PenguinMcpServer {
         let args = params.0;
         let path = Path::new(&args.repo_path);
         let force = args.force.unwrap_or(false);
-        remote::push(path, args.remote.as_deref(), args.branch.as_deref(), force)
-            .map_err(|e| e.to_string())?;
+        let set_upstream = args.set_upstream.unwrap_or(false);
+        remote::push_with_options(
+            path,
+            args.remote.as_deref(),
+            args.branch.as_deref(),
+            set_upstream,
+            force,
+        )
+        .map_err(|e| e.to_string())?;
         mcp_event::notify_mcp_mutation("git_push", &args.repo_path).await;
         Ok("Pushed successfully".to_string())
     }

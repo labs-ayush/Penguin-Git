@@ -107,6 +107,21 @@ pub fn push(
     branch: Option<&str>,
     set_upstream: bool,
 ) -> Result<(), GitError> {
+    push_with_options(repo_path, remote, branch, set_upstream, false)
+}
+
+/// Like [`push`], with an optional force.
+///
+/// Forcing uses `--force-with-lease`, which overwrites the remote branch only
+/// if it still points where this repository last saw it, so a force can't
+/// silently discard commits someone else pushed in the meantime.
+pub fn push_with_options(
+    repo_path: &Path,
+    remote: Option<&str>,
+    branch: Option<&str>,
+    set_upstream: bool,
+    force: bool,
+) -> Result<(), GitError> {
     if let Some(remote) = remote {
         reject_option_like(remote)?;
     }
@@ -117,6 +132,9 @@ pub fn push(
     let mut args = vec!["push"];
     if set_upstream {
         args.push("-u");
+    }
+    if force {
+        args.push("--force-with-lease");
     }
     if let Some(remote) = remote {
         args.push(remote);
@@ -496,5 +514,27 @@ mod tests {
 
         assert!(push(repo.path(), Some("--upload-pack=x"), None, false).is_err());
         assert!(push(repo.path(), None, Some("--receive-pack=x"), false).is_err());
+    }
+
+    #[test]
+    fn force_push_overwrites_a_rewritten_branch() {
+        let repo = FixtureRepo::new();
+        repo.commit("a.txt", "x", "Initial commit");
+        let bare = repo.add_bare_remote("origin");
+        repo.commit("b.txt", "y", "To be rewritten");
+        push(repo.path(), Some("origin"), Some("main"), true).expect("push");
+
+        repo.git(&["commit", "--amend", "-m", "Rewritten"]);
+        assert!(
+            push(repo.path(), Some("origin"), Some("main"), false).is_err(),
+            "a plain push of rewritten history is rejected"
+        );
+
+        push_with_options(repo.path(), Some("origin"), Some("main"), false, true)
+            .expect("force push");
+        assert_eq!(
+            git_in(bare.path(), &["rev-parse", "main"]).trim(),
+            repo.head()
+        );
     }
 }
