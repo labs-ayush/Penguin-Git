@@ -46,6 +46,32 @@ describe("BranchPanel", () => {
     expect(screen.getByText("REMOTE (1/1)")).toBeInTheDocument();
   });
 
+  it("lists branches in name order, ignoring case and reading numbers by value", () => {
+    setStore({
+      branches: [
+        branch("Zeta"),
+        branch("release/v10"),
+        branch("alpha"),
+        branch("release/v2"),
+        branch("origin/zeta", { isRemote: true }),
+        branch("origin/Alpha", { isRemote: true }),
+      ],
+    });
+    const { container } = render(<BranchPanel />);
+    const names = [...container.querySelectorAll(".branch-row > .truncate")].map((label) =>
+      label.textContent.replace(/[⎇●]/g, "").trim()
+    );
+
+    expect(names).toEqual([
+      "alpha",
+      "release/v2",
+      "release/v10",
+      "Zeta",
+      "origin/Alpha",
+      "origin/zeta",
+    ]);
+  });
+
   it("marks the checked-out branch", () => {
     const { container } = render(<BranchPanel />);
     const current = container.querySelector(".branch-row.current");

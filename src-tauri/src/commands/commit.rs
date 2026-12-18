@@ -37,8 +37,28 @@ pub fn get_commit_message(repo_path: String, hash: String) -> Result<String, Str
 }
 
 #[tauri::command]
-pub fn cherry_pick(repo_path: String, hash: String) -> Result<(), String> {
-    commit::cherry_pick(Path::new(&repo_path), &hash).map_err(to_ipc_error)
+pub fn cherry_pick(
+    state: State<'_, AppState>,
+    repo_path: String,
+    hash: String,
+) -> Result<(), String> {
+    let p = Path::new(&repo_path);
+    let previous_head = run_git(p, &["rev-parse", "HEAD"])
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+
+    commit::cherry_pick(p, &hash).map_err(to_ipc_error)?;
+
+    // A successful cherry-pick adds exactly one commit on top of HEAD, so it
+    // undoes the same way as a regular commit (soft reset to the parent).
+    let short = hash.get(..7).unwrap_or(&hash);
+    state.get_journal(&repo_path).record(
+        ActionType::Commit { previous_head },
+        format!("Cherry-pick {short}"),
+    );
+
+    Ok(())
 }
 
 #[tauri::command]

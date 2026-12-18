@@ -38,6 +38,11 @@ pub async fn cloud_publish_patch(
     base_commit: Option<String>,
     workspace_id: Option<String>,
 ) -> Result<CloudPatch, String> {
+    // Cloud workspace ids are UUIDs. Anything else would only come back from
+    // the server as an unreadable request error.
+    if let Some(id) = workspace_id.as_deref() {
+        uuid::Uuid::parse_str(id).map_err(|_| "Invalid cloud workspace id".to_string())?;
+    }
     let client = CloudClient::from_saved_config()?;
     client
         .publish_patch(

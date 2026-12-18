@@ -76,7 +76,13 @@ describe("tauriBridge", () => {
         "getBlame",
         () => git.getBlame("/r", "a.txt"),
         "get_blame",
-        { repoPath: "/r", path: "a.txt" },
+        { repoPath: "/r", path: "a.txt", rev: null },
+      ],
+      [
+        "getBlame at a commit",
+        () => git.getBlame("/r", "a.txt", "abc123"),
+        "get_blame",
+        { repoPath: "/r", path: "a.txt", rev: "abc123" },
       ],
       [
         "stageFile",

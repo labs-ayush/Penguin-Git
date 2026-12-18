@@ -28,6 +28,12 @@ impl RepoRegistry {
             let _ = std::fs::create_dir_all(parent);
         }
         let conn = rusqlite::Connection::open(db_path)?;
+        // WAL lets readers and a writer work at the same time, and the busy
+        // timeout makes a second connection (the MCP server, another window)
+        // wait briefly for a lock instead of failing at once with
+        // "database is locked".
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let _mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
         let registry = Self {
             conn: Mutex::new(conn),
         };
@@ -66,14 +72,53 @@ impl RepoRegistry {
                 repo_id TEXT NOT NULL,
                 added_at TEXT NOT NULL,
                 PRIMARY KEY (workspace_id, repo_id)
-            );",
+            );
+            -- The primary key serves lookups by workspace; this serves the
+            -- join from a repo to its workspaces.
+            CREATE INDEX IF NOT EXISTS idx_workspace_repos_repo ON workspace_repos(repo_id);",
         )?;
         Ok(())
     }
 
     pub fn upsert_repo(&self, repo: &RegisteredRepo) -> Result<(), rusqlite::Error> {
-        let conn = self.conn.lock().expect("registry db mutex poisoned");
-        conn.execute(
+        let mut conn = self.conn.lock().expect("registry db mutex poisoned");
+        let tx = conn.transaction()?;
+        // `path` is UNIQUE too, so a folder registered earlier under another
+        // id (for example before its id was canonicalized) made the insert
+        // fail on the path constraint. The same folder can also be stored
+        // under another spelling (through a symlink, with a trailing slash,
+        // or with different letter case on Windows), which slipped past that
+        // constraint and listed the folder twice. Move every such entry's
+        // workspace links to the new id and drop the old row first.
+        let stale_ids: Vec<String> = {
+            let mut stmt = tx.prepare("SELECT id, path FROM repos WHERE id <> ?1")?;
+            let rows = stmt.query_map(rusqlite::params![repo.id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            let mut ids = Vec::new();
+            for row in rows {
+                let (id, path) = row?;
+                if same_folder(&path, &repo.path) {
+                    ids.push(id);
+                }
+            }
+            ids
+        };
+        for stale_id in &stale_ids {
+            tx.execute(
+                "UPDATE OR IGNORE workspace_repos SET repo_id = ?1 WHERE repo_id = ?2",
+                rusqlite::params![repo.id, stale_id],
+            )?;
+            tx.execute(
+                "DELETE FROM workspace_repos WHERE repo_id = ?1",
+                rusqlite::params![stale_id],
+            )?;
+            tx.execute(
+                "DELETE FROM repos WHERE id = ?1",
+                rusqlite::params![stale_id],
+            )?;
+        }
+        tx.execute(
             "INSERT INTO repos (id, path, display_name, last_opened_at, kind, primary_repo_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(id) DO UPDATE SET
@@ -91,6 +136,7 @@ impl RepoRegistry {
                 repo.primary_repo_id
             ],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -152,6 +198,29 @@ impl RepoRegistry {
     }
 }
 
+/// Whether two stored paths name the same folder on disk.
+///
+/// Paths that still exist are compared after resolving symlinks; others are
+/// compared without trailing separators. Windows paths ignore letter case,
+/// as the file system does.
+fn same_folder(a: &str, b: &str) -> bool {
+    fn key(path: &str) -> String {
+        let resolved = std::fs::canonicalize(path)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| {
+                let trimmed = path.trim_end_matches(['/', '\\']);
+                let kept = if trimmed.is_empty() { path } else { trimmed };
+                kept.to_string()
+            });
+        if cfg!(windows) {
+            resolved.to_lowercase()
+        } else {
+            resolved
+        }
+    }
+    a == b || key(a) == key(b)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,6 +248,149 @@ mod tests {
 
         registry.remove_repo(&repo.id).expect("remove");
         assert!(registry.get_repo(&repo.id).expect("get").is_none());
+    }
+
+    #[test]
+    fn upsert_replaces_an_entry_for_the_same_path_under_another_id() {
+        let registry = RepoRegistry::open_in_memory().expect("open memory db");
+        let old = RegisteredRepo {
+            id: "old-id".to_string(),
+            path: "/work/repo".to_string(),
+            display_name: "repo".to_string(),
+            last_opened_at: "2026-08-02T10:00:00Z".to_string(),
+            kind: "plain".to_string(),
+            primary_repo_id: None,
+        };
+        registry.upsert_repo(&old).expect("first upsert");
+        {
+            let conn = registry.conn.lock().unwrap();
+            conn.execute_batch(
+                "INSERT INTO workspaces (id, name, created_at) VALUES ('ws', 'ws', 'now');
+                 INSERT INTO workspace_repos (workspace_id, repo_id, added_at)
+                 VALUES ('ws', 'old-id', 'now');",
+            )
+            .unwrap();
+        }
+
+        let new = RegisteredRepo {
+            id: "new-id".to_string(),
+            last_opened_at: "2026-08-03T10:00:00Z".to_string(),
+            ..old.clone()
+        };
+        registry
+            .upsert_repo(&new)
+            .expect("same path under a new id must not hit the UNIQUE constraint");
+
+        let all = registry.list_recent(10).unwrap();
+        assert_eq!(all, vec![new]);
+        let linked: String = registry
+            .conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT repo_id FROM workspace_repos", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(linked, "new-id", "workspace membership follows the repo");
+    }
+
+    #[test]
+    fn upsert_replaces_an_entry_for_the_same_folder_spelled_differently() {
+        let registry = RepoRegistry::open_in_memory().expect("open memory db");
+        let old = RegisteredRepo {
+            id: "/work/repo/".to_string(),
+            path: "/work/repo/".to_string(),
+            display_name: "repo".to_string(),
+            last_opened_at: "2026-08-02T10:00:00Z".to_string(),
+            kind: "plain".to_string(),
+            primary_repo_id: None,
+        };
+        registry.upsert_repo(&old).unwrap();
+
+        let new = RegisteredRepo {
+            id: "/work/repo".to_string(),
+            path: "/work/repo".to_string(),
+            last_opened_at: "2026-08-03T10:00:00Z".to_string(),
+            ..old.clone()
+        };
+        registry.upsert_repo(&new).unwrap();
+
+        assert_eq!(registry.list_recent(10).unwrap(), vec![new]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn upsert_replaces_an_entry_registered_through_a_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("repo");
+        std::fs::create_dir(&real).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let real = real.canonicalize().unwrap();
+
+        let registry = RepoRegistry::open_in_memory().expect("open memory db");
+        let via_link = RegisteredRepo {
+            id: link.to_string_lossy().into_owned(),
+            path: link.to_string_lossy().into_owned(),
+            display_name: "repo".to_string(),
+            last_opened_at: "2026-08-02T10:00:00Z".to_string(),
+            kind: "plain".to_string(),
+            primary_repo_id: None,
+        };
+        registry.upsert_repo(&via_link).unwrap();
+
+        let direct = RegisteredRepo {
+            id: real.to_string_lossy().into_owned(),
+            path: real.to_string_lossy().into_owned(),
+            last_opened_at: "2026-08-03T10:00:00Z".to_string(),
+            ..via_link.clone()
+        };
+        registry.upsert_repo(&direct).unwrap();
+
+        assert_eq!(registry.list_recent(10).unwrap(), vec![direct]);
+    }
+
+    #[test]
+    fn upsert_keeps_entries_for_different_folders() {
+        let registry = RepoRegistry::open_in_memory().expect("open memory db");
+        let a = RegisteredRepo {
+            id: "/work/a".to_string(),
+            path: "/work/a".to_string(),
+            display_name: "a".to_string(),
+            last_opened_at: "2026-08-02T10:00:00Z".to_string(),
+            kind: "plain".to_string(),
+            primary_repo_id: None,
+        };
+        let b = RegisteredRepo {
+            id: "/work/b".to_string(),
+            path: "/work/b".to_string(),
+            display_name: "b".to_string(),
+            ..a.clone()
+        };
+        registry.upsert_repo(&a).unwrap();
+        registry.upsert_repo(&b).unwrap();
+
+        assert_eq!(registry.list_recent(10).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn file_databases_use_wal_and_index_workspace_lookups() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = RepoRegistry::open(&dir.path().join("registry.db")).expect("open");
+        let conn = registry.conn.lock().unwrap();
+
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode.to_lowercase(), "wal");
+
+        let index: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'index' AND name = 'idx_workspace_repos_repo'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(index, 1);
     }
 
     #[test]

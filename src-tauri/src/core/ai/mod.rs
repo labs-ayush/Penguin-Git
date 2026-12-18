@@ -13,6 +13,10 @@ use super::exec::run_git;
 
 const MAX_DIFF_BYTES: usize = 8000;
 
+/// What Explain Commit shows for a commit that changes no files.
+pub const EMPTY_COMMIT_EXPLANATION: &str =
+    "This commit doesn't change any files, so there's nothing to explain. It may be an empty commit, or a merge that kept one side as it was.";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiExplainBranchResult {
@@ -89,6 +93,13 @@ pub async fn ai_compose_commit_message(repo_path: &Path) -> Result<String, AiErr
 pub async fn ai_explain_commit(repo_path: &Path, hash: &str) -> Result<String, AiError> {
     let raw_diff = diff_commit(repo_path, hash)
         .map_err(|e| AiError::ProviderError(format!("Failed to read commit diff: {e}")))?;
+
+    // An empty commit, or a merge that took one side unchanged, has no diff.
+    // Asking the model about an empty diff gets an invented answer, so say
+    // plainly that there's nothing to explain.
+    if raw_diff.trim().is_empty() {
+        return Ok(EMPTY_COMMIT_EXPLANATION.to_string());
+    }
 
     let diff_input = truncate_diff_if_needed(&raw_diff);
     let provider = get_active_provider().await?;
@@ -169,6 +180,19 @@ pub async fn ai_generate_pr_description(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn explaining_a_commit_with_no_changed_files_does_not_call_the_model() {
+        let repo = crate::core::test_support::FixtureRepo::new();
+        repo.commit("a.txt", "v1\n", "Initial commit");
+        let head = repo.commit_all("Empty commit");
+
+        let explanation = ai_explain_commit(repo.path(), &head)
+            .await
+            .expect("an empty commit should get an explanation, not an error");
+
+        assert_eq!(explanation, EMPTY_COMMIT_EXPLANATION);
+    }
 
     #[test]
     fn truncate_diff_leaves_short_diffs_untouched() {
