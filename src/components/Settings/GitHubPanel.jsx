@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useRepoStore } from "../../store/repoStore";
 import {
   getGithubToken,
@@ -20,6 +20,9 @@ export default function GitHubPanel() {
   const [saving, setSaving] = useState(false);
   const [originInfo, setOriginInfo] = useState(null);
   const [statusMessage, setStatusMessage] = useState(null);
+  // Counts connection tests, so a result that comes back after the token was
+  // edited (or a newer test started) is ignored rather than shown.
+  const testRun = useRef(0);
 
   useEffect(() => {
     let active = true;
@@ -53,22 +56,34 @@ export default function GitHubPanel() {
   }, [activeRepoPath]);
 
   const handleTestConnection = async () => {
+    const run = ++testRun.current;
     setTesting(true);
     setStatusMessage(null);
     try {
       const username = await testGithubConnection(patInput || undefined);
+      if (run !== testRun.current) return;
       setStatusMessage({
         type: "success",
         text: `✓ Connection successful! Authenticated as @${username}`,
       });
     } catch (err) {
+      if (run !== testRun.current) return;
       setStatusMessage({
         type: "error",
         text: `Connection failed: ${err.message || String(err)}`,
       });
     } finally {
-      setTesting(false);
+      if (run === testRun.current) setTesting(false);
     }
+  };
+
+  // A test result describes the token that was tested. Once the token is
+  // edited it no longer applies, so clear it.
+  const handlePatChange = (value) => {
+    setPatInput(value);
+    testRun.current++;
+    setTesting(false);
+    setStatusMessage(null);
   };
 
   const handleSave = async (e) => {
@@ -132,7 +147,7 @@ export default function GitHubPanel() {
           className="github-input"
           placeholder={hasToken ? "•••••••••••••••• (Token saved in Keychain)" : "Enter GitHub PAT"}
           value={patInput}
-          onChange={(e) => setPatInput(e.target.value)}
+          onChange={(e) => handlePatChange(e.target.value)}
           autoComplete="off"
         />
         <div className="github-key-status">

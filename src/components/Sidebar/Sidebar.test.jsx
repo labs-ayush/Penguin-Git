@@ -11,6 +11,7 @@ vi.mock("../../services/tauriBridge", async () => {
   return makeBridgeMock();
 });
 
+import * as git from "../../services/tauriBridge";
 import { setStore } from "../../test/helpers";
 import Sidebar from "./Sidebar";
 import { useRepoStore } from "../../store/repoStore";
@@ -40,6 +41,19 @@ describe("Sidebar", () => {
   it("names the open repository, with its full path available on hover", () => {
     render(<Sidebar />);
     expect(screen.getByTitle("/repo")).toHaveTextContent("repo");
+  });
+
+  it("shows GitHub as connected when the keyring has a saved token", async () => {
+    git.getGithubToken.mockResolvedValue(true);
+    render(<Sidebar />);
+    expect(await screen.findByText("Connected")).toBeInTheDocument();
+    expect(git.getGithubToken).toHaveBeenCalled();
+  });
+
+  it("shows GitHub as not set when no token is saved", async () => {
+    git.getGithubToken.mockResolvedValue(false);
+    render(<Sidebar />);
+    expect(await screen.findByText("Not Set")).toBeInTheDocument();
   });
 
   describe("remotes list", () => {

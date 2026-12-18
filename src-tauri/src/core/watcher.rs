@@ -1,8 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use notify::event::ModifyKind;
 use notify::{Event, EventKind, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 
@@ -85,7 +86,12 @@ impl RepoWatcher {
         watch_git_dir(&watcher, &git_dir)?;
         watch_tree(&watcher, repo_path, &git_dir);
 
-        let watcher_for_thread = Arc::clone(&watcher);
+        // The thread only holds a weak handle. A strong one formed a cycle
+        // (thread -> watcher -> event callback -> channel the thread reads),
+        // so dropping a RepoWatcher never stopped its thread or its inotify
+        // watches. Now the last strong handle going away drops the watcher,
+        // which closes the channel and lets the thread exit.
+        let watcher_for_thread = Arc::downgrade(&watcher);
         std::thread::spawn(move || debounce_loop(rx, git_dir, watcher_for_thread, on_change));
 
         Ok(Self { _watcher: watcher })
@@ -111,13 +117,37 @@ fn watch_git_dir(
 
 /// Recursively watches `dir`, one directory at a time, skipping `.git` (handled
 /// separately by [`watch_git_dir`]) and [`EXCLUDED_DIR_NAMES`].
-fn watch_tree(watcher: &Arc<Mutex<notify::RecommendedWatcher>>, dir: &Path, git_dir: &Path) {
-    {
+///
+/// Symlinked directories are deliberately not followed: git records a symlink
+/// as a link, not as the files behind it, so nothing inside one can change the
+/// repository's status.
+///
+/// Returns `false` once the OS has run out of watch slots, so the walk stops
+/// instead of failing once per remaining directory.
+fn watch_tree(
+    watcher: &Arc<Mutex<notify::RecommendedWatcher>>,
+    dir: &Path,
+    git_dir: &Path,
+) -> bool {
+    let result = {
         let mut w = watcher.lock().unwrap();
-        let _ = w.watch(dir, RecursiveMode::NonRecursive);
+        w.watch(dir, RecursiveMode::NonRecursive)
+    };
+    if let Err(err) = result {
+        if matches!(err.kind, notify::ErrorKind::MaxFilesWatch) {
+            eprintln!(
+                "penguingit: ran out of file watches at {}; changes in the rest of this \
+                 repository won't refresh automatically. Raise \
+                 fs.inotify.max_user_watches to watch it fully.",
+                dir.display()
+            );
+            return false;
+        }
+        // Anything else (the directory vanished, permissions) only affects
+        // this directory; keep watching the rest.
     }
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
+        return true;
     };
     for entry in entries.flatten() {
         let path = entry.path();
@@ -127,8 +157,11 @@ fn watch_tree(watcher: &Arc<Mutex<notify::RecommendedWatcher>>, dir: &Path, git_
         if is_excluded_dir(&path) {
             continue;
         }
-        watch_tree(watcher, &path, git_dir);
+        if !watch_tree(watcher, &path, git_dir) {
+            return false;
+        }
     }
+    true
 }
 
 fn is_excluded_dir(path: &Path) -> bool {
@@ -139,10 +172,22 @@ fn is_excluded_dir(path: &Path) -> bool {
 
 /// Extends watches to cover directories created after startup (e.g. a fresh
 /// `git checkout` or `mkdir`), so they aren't silently unwatched.
-fn watch_new_dirs(event: &Event, watcher: &Arc<Mutex<notify::RecommendedWatcher>>, git_dir: &Path) {
-    if !matches!(event.kind, EventKind::Create(_)) {
+fn watch_new_dirs(
+    event: &Event,
+    watcher: &Weak<Mutex<notify::RecommendedWatcher>>,
+    git_dir: &Path,
+) {
+    // A directory moved or renamed into place arrives as a rename, not a
+    // create, and needs watching just the same.
+    if !matches!(
+        event.kind,
+        EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_))
+    ) {
         return;
     }
+    let Some(watcher) = watcher.upgrade() else {
+        return;
+    };
     for path in &event.paths {
         if path.starts_with(git_dir) || path.is_symlink() || !path.is_dir() {
             continue;
@@ -150,7 +195,9 @@ fn watch_new_dirs(event: &Event, watcher: &Arc<Mutex<notify::RecommendedWatcher>
         if is_excluded_dir(path) {
             continue;
         }
-        watch_tree(watcher, path, git_dir);
+        if !watch_tree(&watcher, path, git_dir) {
+            return;
+        }
     }
 }
 
@@ -161,7 +208,7 @@ fn watch_new_dirs(event: &Event, watcher: &Arc<Mutex<notify::RecommendedWatcher>
 fn debounce_loop<F: Fn()>(
     rx: mpsc::Receiver<Event>,
     git_dir: PathBuf,
-    watcher: Arc<Mutex<notify::RecommendedWatcher>>,
+    watcher: Weak<Mutex<notify::RecommendedWatcher>>,
     on_change: F,
 ) {
     while let Ok(event) = rx.recv() {
@@ -445,6 +492,63 @@ mod tests {
             hits.load(Ordering::SeqCst),
             0,
             "writes inside an excluded build directory must never trigger a refresh"
+        );
+    }
+
+    #[test]
+    fn a_directory_moved_into_the_repo_is_watched() {
+        let repo = FixtureRepo::new();
+        repo.commit("seed.txt", "x", "Initial commit");
+        let outside = tempfile::tempdir().expect("tempdir");
+        let staged_dir = outside.path().join("incoming");
+        std::fs::create_dir_all(&staged_dir).unwrap();
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&hits);
+        let _watcher = RepoWatcher::start(repo.path(), move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        })
+        .expect("watcher should start");
+        std::thread::sleep(Duration::from_millis(150));
+
+        std::fs::rename(&staged_dir, repo.path().join("incoming")).unwrap();
+        std::thread::sleep(DEBOUNCE + Duration::from_millis(600));
+        let after_move = hits.load(Ordering::SeqCst);
+
+        std::fs::write(repo.path().join("incoming/new.txt"), "x").unwrap();
+        std::thread::sleep(DEBOUNCE + Duration::from_millis(600));
+
+        assert!(
+            hits.load(Ordering::SeqCst) > after_move,
+            "a file written inside a moved-in directory must trigger a refresh"
+        );
+    }
+
+    #[test]
+    fn dropping_the_watcher_stops_its_thread() {
+        let repo = FixtureRepo::new();
+        repo.commit("seed.txt", "x", "Initial commit");
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&hits);
+        let watcher = RepoWatcher::start(repo.path(), move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        })
+        .expect("watcher should start");
+        // The callback (and its clone of `hits`) lives on the debounce thread.
+        assert_eq!(Arc::strong_count(&hits), 2);
+
+        drop(watcher);
+
+        // Once the thread exits it drops the callback and its clone.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Arc::strong_count(&hits) > 1 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            Arc::strong_count(&hits),
+            1,
+            "the debounce thread must exit once its watcher is dropped"
         );
     }
 }

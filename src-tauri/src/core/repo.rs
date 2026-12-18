@@ -55,12 +55,28 @@ impl Default for AppState {
 }
 
 fn default_db_path() -> PathBuf {
-    let base = std::env::var("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| std::env::temp_dir());
-    base.join(".config")
-        .join("penguingit")
-        .join("penguingit.db")
+    db_path_from_env(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
+}
+
+/// Where the registry database lives, given a way to read environment
+/// variables.
+///
+/// `HOME` keeps the location existing installs already use. Windows usually
+/// has no `HOME`, and falling straight back to the temp folder there meant the
+/// list of repositories could be wiped by a reboot or disk cleanup, so
+/// `APPDATA` (then `USERPROFILE`) comes next. The temp folder is only the last
+/// resort.
+fn db_path_from_env(var: impl Fn(&str) -> Option<String>) -> PathBuf {
+    let dir = if let Some(home) = var("HOME") {
+        PathBuf::from(home).join(".config").join("penguingit")
+    } else if let Some(app_data) = var("APPDATA") {
+        PathBuf::from(app_data).join("penguingit")
+    } else if let Some(profile) = var("USERPROFILE") {
+        PathBuf::from(profile).join(".config").join("penguingit")
+    } else {
+        std::env::temp_dir().join("penguingit")
+    };
+    dir.join("penguingit.db")
 }
 
 impl AppState {
@@ -117,6 +133,33 @@ impl AppState {
         let mut out: Vec<RepoState> = repos.values().cloned().collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));
         out
+    }
+
+    /// Re-reads which branch each open repository is on.
+    ///
+    /// `head_branch` is captured when a repo is opened, so renaming or
+    /// switching branches afterwards left it naming a branch that no longer
+    /// existed. Git is asked outside the lock; a repo whose HEAD can't be read
+    /// right now keeps its last known value.
+    pub fn refresh_head_branches(&self) {
+        let snapshot: Vec<(RepoId, PathBuf)> = {
+            let repos = self.repos.lock().expect("repo state mutex poisoned");
+            repos
+                .values()
+                .map(|r| (r.id.clone(), r.path.clone()))
+                .collect()
+        };
+        let fresh: Vec<(RepoId, Option<String>)> = snapshot
+            .into_iter()
+            .filter_map(|(id, path)| head_branch(&path).ok().map(|head| (id, head)))
+            .collect();
+
+        let mut repos = self.repos.lock().expect("repo state mutex poisoned");
+        for (id, head) in fresh {
+            if let Some(repo) = repos.get_mut(&id) {
+                repo.head_branch = head;
+            }
+        }
     }
 
     pub fn remove(&self, id: &RepoId) {
@@ -254,6 +297,45 @@ mod tests {
         };
         names.sort_unstable();
         assert_eq!(names, sorted, "list() returns repos in name order");
+    }
+
+    #[test]
+    fn the_database_stays_out_of_the_temp_folder_on_windows() {
+        let windows = |name: &str| match name {
+            "APPDATA" => Some(r"C:\Users\me\AppData\Roaming".to_string()),
+            "USERPROFILE" => Some(r"C:\Users\me".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            db_path_from_env(windows),
+            PathBuf::from(r"C:\Users\me\AppData\Roaming")
+                .join("penguingit")
+                .join("penguingit.db")
+        );
+
+        let unix = |name: &str| (name == "HOME").then(|| "/home/me".to_string());
+        assert_eq!(
+            db_path_from_env(unix),
+            PathBuf::from("/home/me/.config/penguingit/penguingit.db")
+        );
+    }
+
+    #[test]
+    fn renaming_the_current_branch_updates_the_open_repo() {
+        let repo = FixtureRepo::new();
+        repo.commit("a.txt", "x", "Initial commit");
+        let app = AppState::with_in_memory_registry();
+        let opened = open_repo(repo.path()).expect("open");
+        let id = opened.id.clone();
+        app.insert(opened);
+
+        crate::core::branch::rename_branch(repo.path(), "main", "trunk").expect("rename");
+        app.refresh_head_branches();
+
+        assert_eq!(
+            app.get(&id).expect("still open").head_branch.as_deref(),
+            Some("trunk")
+        );
     }
 
     #[test]

@@ -180,6 +180,34 @@ pub async fn add_member(
     ))
 }
 
+/// Decides whether `actor` may take `target` out of a workspace, given the
+/// actor's role there.
+///
+/// Owners remove other members. Anyone who isn't the owner may also leave on
+/// their own, which used to be refused because only owners could reach the
+/// delete at all. Owners can't leave, so a workspace never loses its owner.
+fn check_member_removal(
+    actor: Uuid,
+    target: Uuid,
+    actor_role: Option<&str>,
+) -> Result<(), ApiError> {
+    let is_owner = actor_role == Some("owner");
+    if actor == target {
+        if is_owner {
+            return Err(ApiError::BadRequest(
+                "Owners cannot leave their own workspace".into(),
+            ));
+        }
+        return Ok(());
+    }
+    if !is_owner {
+        return Err(ApiError::Forbidden(
+            "Only owners can remove members from this workspace".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub async fn remove_member(
     State(state): State<Arc<AppState>>,
     auth_user: AuthUser,
@@ -191,23 +219,7 @@ pub async fn remove_member(
             "Only members can modify workspace membership".into(),
         ));
     }
-    if membership_info.role != Some("owner".to_string()) {
-        return Err(ApiError::Forbidden(
-            "Only owners can remove members from this workspace".into(),
-        ));
-    }
-    if auth_user.id == user_id {
-        return Err(ApiError::BadRequest(
-            "Cannot remove yourself from workspace".into(),
-        ));
-    }
-    if let Some(role) = membership_info.role {
-        if role == "owner" && user_id == auth_user.id {
-            return Err(ApiError::BadRequest(
-                "Owners cannot remove themselves from workspace".into(),
-            ));
-        }
-    }
+    check_member_removal(auth_user.id, user_id, membership_info.role.as_deref())?;
 
     sqlx::query("DELETE FROM workspace_members WHERE workspace_id = $1 AND user_id = $2")
         .bind(id)
@@ -322,5 +334,27 @@ mod tests {
         };
         assert!(!member_info.is_member);
         assert!(member_info.role.is_none());
+    }
+
+    #[test]
+    fn members_can_leave_but_owners_cannot() {
+        let me = Uuid::new_v4();
+        assert!(check_member_removal(me, me, Some("member")).is_ok());
+        assert!(check_member_removal(me, me, None).is_ok());
+        assert!(matches!(
+            check_member_removal(me, me, Some("owner")),
+            Err(ApiError::BadRequest(_))
+        ));
+    }
+
+    #[test]
+    fn only_owners_remove_other_members() {
+        let me = Uuid::new_v4();
+        let them = Uuid::new_v4();
+        assert!(check_member_removal(me, them, Some("owner")).is_ok());
+        assert!(matches!(
+            check_member_removal(me, them, Some("member")),
+            Err(ApiError::Forbidden(_))
+        ));
     }
 }

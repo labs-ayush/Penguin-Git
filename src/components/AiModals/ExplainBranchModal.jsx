@@ -3,7 +3,11 @@ import ReactMarkdown from "react-markdown";
 import DOMPurify from "dompurify";
 import * as git from "../../services/tauriBridge";
 import { useRepoStore } from "../../store/repoStore";
+import { useCopiedFlag } from "./useCopiedFlag";
 import "./AiModals.css";
+
+const branchCacheKey = (branchTip, targetTip) =>
+  `penguingit_explain_branch_${branchTip}_${targetTip}`;
 
 export default function ExplainBranchModal({ branch, target = "main", onClose }) {
   const activeRepoId = useRepoStore((s) => s.activeRepoId);
@@ -14,7 +18,7 @@ export default function ExplainBranchModal({ branch, target = "main", onClose })
   const [loading, setLoading] = useState(true);
   const [isCached, setIsCached] = useState(false);
   const [error, setError] = useState(null);
-  const [copied, setCopied] = useState(false);
+  const [copied, markCopied] = useCopiedFlag();
 
   useEffect(() => {
     if (!branch || !repo) return;
@@ -24,21 +28,29 @@ export default function ExplainBranchModal({ branch, target = "main", onClose })
       setLoading(true);
       setError(null);
 
+      // The cache is keyed by both tips, so look them up from the branch list
+      // we already have and check the cache before asking the AI at all.
+      const branches = useRepoStore.getState().repos[repo.id]?.branches || [];
+      const tipOf = (name) => branches.find((b) => b.name === name)?.tip;
+      const knownBranchTip = tipOf(branch);
+      const knownTargetTip = tipOf(target);
+      if (knownBranchTip && knownTargetTip) {
+        const cached = localStorage.getItem(branchCacheKey(knownBranchTip, knownTargetTip));
+        if (cached) {
+          setExplanation(cached);
+          setIsCached(true);
+          setLoading(false);
+          return;
+        }
+      }
+
       try {
         const res = await git.aiExplainBranch(repo.path, branch, target);
         if (cancelled) return;
 
-        const tipShaKey = `penguingit_explain_branch_${res.branchTipSha}_${res.targetTipSha}`;
-        const cached = localStorage.getItem(tipShaKey);
-
-        if (cached) {
-          setExplanation(cached);
-          setIsCached(true);
-        } else {
-          localStorage.setItem(tipShaKey, res.explanation);
-          setExplanation(res.explanation);
-          setIsCached(false);
-        }
+        localStorage.setItem(branchCacheKey(res.branchTipSha, res.targetTipSha), res.explanation);
+        setExplanation(res.explanation);
+        setIsCached(false);
       } catch (err) {
         if (!cancelled) {
           setError(err.message || String(err));
@@ -59,8 +71,7 @@ export default function ExplainBranchModal({ branch, target = "main", onClose })
 
   const handleCopy = () => {
     navigator.clipboard.writeText(explanation);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    markCopied();
   };
 
   return (

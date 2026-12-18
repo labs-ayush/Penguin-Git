@@ -85,6 +85,27 @@ describe("AI Modals", () => {
         localStorage.getItem("penguingit_explain_branch_sha_branch_tip_111_sha_target_tip_222")
       ).toBe("Branch refactored storage.");
     });
+
+    it("uses the cached explanation for known tips without calling the AI", async () => {
+      setStore({
+        branches: [
+          { name: "feature/ai", isRemote: false, isHead: false, tip: "tip_feature" },
+          { name: "main", isRemote: false, isHead: true, tip: "tip_main" },
+        ],
+      });
+      localStorage.setItem(
+        "penguingit_explain_branch_tip_feature_tip_main",
+        "Cached branch summary."
+      );
+
+      render(<ExplainBranchModal branch="feature/ai" target="main" onClose={() => {}} />);
+
+      await waitFor(() => {
+        expect(screen.getByText("Cached branch summary.")).toBeInTheDocument();
+        expect(screen.getByText(/Cache Hit/)).toBeInTheDocument();
+      });
+      expect(tauriBridge.aiExplainBranch).not.toHaveBeenCalled();
+    });
   });
 
   describe("PrDescriptionModal", () => {
