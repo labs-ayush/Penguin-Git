@@ -103,6 +103,15 @@ pub fn save_ai_config(
     model: String,
     api_key: Option<String>,
 ) -> Result<AiConfigResponse, AiError> {
+    // A blank model name saves fine but makes every later AI request fail,
+    // so refuse it here, before anything is written.
+    let model = model.trim().to_string();
+    if model.is_empty() {
+        return Err(AiError::InvalidConfig(
+            "Enter a model name before saving.".to_string(),
+        ));
+    }
+
     if let Some(key) = api_key {
         let trimmed = key.trim();
         if !trimmed.is_empty() {
@@ -151,5 +160,22 @@ pub async fn test_ai_connection(
         Err(AiError::ProviderError(
             "Received empty test response".into(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_blank_model_name_is_refused() {
+        for blank in ["", "   ", "\t\n"] {
+            let err = save_ai_config("anthropic".to_string(), blank.to_string(), None)
+                .expect_err("a blank model name must not be saved");
+            assert!(
+                matches!(err, AiError::InvalidConfig(_)),
+                "unexpected error for {blank:?}: {err:?}"
+            );
+        }
     }
 }

@@ -15,9 +15,6 @@ pub enum GitError {
         stderr: String,
     },
 
-    #[error("git produced invalid UTF-8 output: {0}")]
-    InvalidUtf8(#[from] std::string::FromUtf8Error),
-
     #[error("validation error: {0}")]
     ValidationError(String),
 }
@@ -219,12 +216,34 @@ pub fn run_git_raw_with_stdin(
         .stderr(Stdio::piped())
         .spawn()?;
 
-    if let Some(mut stdin) = child.stdin.take() {
-        // Write all data then drop to close the pipe so git sees EOF.
-        stdin.write_all(stdin_data)?;
-    }
+    // Feed stdin from its own thread while this one drains stdout and stderr.
+    // Writing everything first deadlocked on large inputs: once git had filled
+    // the stdout pipe it stopped reading stdin, and the write never finished.
+    let writer = child.stdin.take().map(|mut stdin| {
+        let data = stdin_data.to_vec();
+        std::thread::spawn(move || {
+            // Dropping `stdin` at the end closes the pipe so git sees EOF.
+            stdin.write_all(&data)
+        })
+    });
 
     let output = child.wait_with_output()?;
+
+    if let Some(writer) = writer {
+        match writer.join() {
+            Ok(Ok(())) => {}
+            // Git exited before reading everything, usually because it hit an
+            // error. Its exit code and stderr below say why; the broken pipe
+            // doesn't.
+            Ok(Err(err)) if err.kind() == std::io::ErrorKind::BrokenPipe => {}
+            Ok(Err(err)) => return Err(GitError::Spawn(err)),
+            Err(_) => {
+                return Err(GitError::Spawn(std::io::Error::other(
+                    "the thread writing to git's stdin panicked",
+                )))
+            }
+        }
+    }
 
     Ok(GitOutput {
         stdout: String::from_utf8_lossy(&output.stdout).to_string(),
@@ -410,6 +429,35 @@ mod tests {
         // Apply the patch via stdin — this is the path used by Import Patch.
         let result = run_git_with_stdin(repo.path(), &["apply", "--check"], patch.as_bytes());
         assert!(result.is_ok(), "git apply --check via stdin should succeed");
+    }
+
+    #[test]
+    fn run_git_with_stdin_handles_input_larger_than_a_pipe() {
+        // `check-ignore -n -v` answers every path it reads with a line of its
+        // own, so with this much input git fills the stdout pipe long before
+        // it has read all of stdin. Writing all of stdin first hung forever.
+        let repo = FixtureRepo::new();
+        repo.commit("seed.txt", "x", "Initial commit");
+        let input: String = (0..200_000)
+            .map(|i| format!("dir/file_{i}.txt\n"))
+            .collect();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let cwd = repo.path().to_path_buf();
+        std::thread::spawn(move || {
+            let result = run_git_raw_with_stdin(
+                &cwd,
+                &["check-ignore", "--stdin", "-n", "-v"],
+                input.as_bytes(),
+            );
+            let _ = tx.send(result);
+        });
+
+        let output = rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("git must not hang on a large stdin")
+            .expect("spawn");
+        assert_eq!(output.stdout.lines().count(), 200_000);
     }
 
     #[test]

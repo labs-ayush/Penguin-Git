@@ -25,6 +25,11 @@ pub enum ActionType {
     },
     StashPop {
         stash_name: String,
+        /// Hash of the stash entry that was popped. Lets undo tell whether git
+        /// actually removed the entry; empty for snapshots journaled before
+        /// this field existed.
+        #[serde(default)]
+        stash_hash: String,
     },
     Checkout {
         previous_ref: String,
@@ -108,18 +113,46 @@ impl ActionJournal {
                 // branch delete -> recreate branch at journaled pre-delete commit hash
                 run_git(cwd, &["branch", branch_name, target_hash])?;
             }
-            ActionType::Merge { .. } => {
+            ActionType::Merge { previous_head, .. } => {
                 // Check if currently mid-merge vs completed merge
                 let state = detect_operation_state(cwd);
                 if state.kind == Some(OperationKind::Merge) {
                     // Mid-merge -> git merge --abort
                     run_git(cwd, &["merge", "--abort"])?;
                 } else {
-                    // Completed merge -> git reset --hard ORIG_HEAD
-                    run_git(cwd, &["reset", "--hard", "ORIG_HEAD"])?;
+                    // Completed merge -> move back to the pre-merge commit.
+                    //
+                    // `--keep` rather than `--hard`: it carries uncommitted
+                    // work across the reset and refuses (instead of silently
+                    // discarding it) when a local change touches a file the
+                    // merge also changed. The journaled pre-merge HEAD is used
+                    // instead of ORIG_HEAD, which any later reset, rebase or
+                    // pull can overwrite.
+                    let target = if previous_head.is_empty() {
+                        "ORIG_HEAD".to_string()
+                    } else {
+                        previous_head.clone()
+                    };
+                    if let Err(err) = run_git(cwd, &["reset", "--keep", &target]) {
+                        self.history.lock().unwrap().push(snapshot);
+                        return Err(err);
+                    }
                 }
             }
-            ActionType::StashPop { .. } => {
+            ActionType::StashPop { stash_hash, .. } => {
+                let stash_hash = stash_hash.clone();
+                // If the popped entry is still on the stack, git kept it (a pop
+                // that stopped on conflicts does that). Re-stashing the tree
+                // now would leave two copies of the same work, so refuse.
+                if !stash_hash.is_empty() && stash_still_present(cwd, &stash_hash) {
+                    self.history.lock().unwrap().push(snapshot);
+                    return Err(GitError::CommandFailed {
+                        exit_code: None,
+                        stderr: "Cannot undo stash pop: the stash entry is still on the stack \
+                                 (the pop did not complete). Resolve or reset the working tree instead."
+                            .into(),
+                    });
+                }
                 // stash pop -> re-stash working tree changes (best effort)
                 let _ = run_git(
                     cwd,
@@ -132,22 +165,24 @@ impl ActionJournal {
                 );
             }
             ActionType::Checkout { previous_ref } => {
-                let current_ref = run_git(cwd, &["rev-parse", "--abbrev-ref", "HEAD"])
-                    .unwrap_or_default()
-                    .trim()
-                    .to_string();
-                let target_ref = if current_ref == "HEAD" {
-                    run_git(cwd, &["rev-parse", "HEAD"])
-                        .unwrap_or_default()
-                        .trim()
-                        .to_string()
-                } else {
-                    current_ref
-                };
+                let target_ref = current_ref_for_journal(cwd);
+                // The branch we came from may have been deleted since. Checking
+                // out a missing ref fails with a confusing pathspec error and
+                // used to drop the journal entry on the floor, so check first.
+                let previous_ref = previous_ref.clone();
+                if !ref_exists(cwd, &previous_ref) {
+                    self.history.lock().unwrap().push(snapshot);
+                    return Err(GitError::CommandFailed {
+                        exit_code: None,
+                        stderr: format!(
+                            "Cannot undo checkout: '{previous_ref}' no longer exists (it may have been deleted)."
+                        ),
+                    });
+                }
                 snapshot.undone_ref = Some(target_ref);
 
                 // checkout/branch-switch -> checkout back to previous branch/commit
-                run_git(cwd, &["checkout", previous_ref])?;
+                run_git(cwd, &["checkout", &previous_ref])?;
             }
         }
 
@@ -221,6 +256,48 @@ impl ActionJournal {
         let mut redo_lock = self.redo_stack.lock().unwrap();
         redo_lock.clear();
     }
+}
+
+/// The ref to journal as "where HEAD was": the branch name, or the commit hash
+/// when HEAD is detached (where `--abbrev-ref` would only say `HEAD`, and
+/// checking out `HEAD` later would go nowhere).
+pub fn current_ref_for_journal(cwd: &Path) -> String {
+    let name = run_git(cwd, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if name == "HEAD" {
+        run_git(cwd, &["rev-parse", "HEAD"])
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    } else {
+        name
+    }
+}
+
+/// True if `reference` resolves to a commit.
+fn ref_exists(cwd: &Path, reference: &str) -> bool {
+    if reference.is_empty() || reference.starts_with('-') {
+        return false;
+    }
+    run_git(
+        cwd,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{reference}^{{commit}}"),
+        ],
+    )
+    .is_ok()
+}
+
+/// True if a stash entry with `hash` is still on the stash stack.
+fn stash_still_present(cwd: &Path, hash: &str) -> bool {
+    run_git(cwd, &["stash", "list", "--format=%H"])
+        .map(|out| out.lines().any(|line| line.trim() == hash))
+        .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -421,5 +498,153 @@ mod tests {
             repo.git(&["rev-parse", "--abbrev-ref", "HEAD"]).trim(),
             "feature"
         );
+    }
+
+    #[test]
+    fn undo_of_a_conflicted_stash_pop_does_not_duplicate_the_stash() {
+        let repo = FixtureRepo::new();
+        repo.commit("a.txt", "base\n", "initial");
+        repo.write("a.txt", "stashed\n");
+        repo.git(&["stash", "push", "-m", "work"]);
+        let stash_hash = repo.git(&["rev-parse", "stash@{0}"]).trim().to_string();
+        repo.commit("a.txt", "committed\n", "conflicting commit");
+
+        // The pop stops on a conflict, so git keeps the stash entry.
+        let _ = crate::core::exec::run_git_raw(repo.path(), &["stash", "pop"]);
+
+        let journal = ActionJournal::new();
+        journal.record(
+            ActionType::StashPop {
+                stash_name: "stash@{0}".into(),
+                stash_hash,
+            },
+            "Pop stash@{0}",
+        );
+
+        assert!(journal.undo_latest(repo.path()).is_err());
+        let stashes = repo.git(&["stash", "list"]);
+        assert_eq!(stashes.lines().count(), 1, "no duplicate stash: {stashes}");
+        assert_eq!(journal.get_history().len(), 1, "snapshot kept for retry");
+    }
+
+    #[test]
+    fn undo_completed_merge_keeps_uncommitted_work() {
+        let repo = FixtureRepo::new();
+        repo.commit("a.txt", "1\n", "initial");
+        repo.git(&["branch", "feature"]);
+        repo.commit("b.txt", "2\n", "main commit");
+        repo.git(&["checkout", "feature"]);
+        repo.commit("c.txt", "3\n", "feature commit");
+        repo.git(&["checkout", "main"]);
+        let pre_merge = repo.head();
+
+        let journal = ActionJournal::new();
+        journal.record(
+            ActionType::Merge {
+                previous_head: pre_merge.clone(),
+                target_ref: "feature".into(),
+            },
+            "Merge feature into main",
+        );
+        repo.git(&["merge", "feature", "--no-ff", "-m", "Merge commit"]);
+
+        // Work started after the merge, in a file the merge did not touch.
+        repo.write("a.txt", "edited after merge\n");
+
+        journal.undo_latest(repo.path()).expect("undo merge");
+
+        assert_eq!(repo.head(), pre_merge);
+        assert_eq!(
+            std::fs::read_to_string(repo.file_path("a.txt")).unwrap(),
+            "edited after merge\n",
+            "uncommitted work must survive undoing a merge"
+        );
+    }
+
+    #[test]
+    fn undo_of_a_clean_stash_pop_puts_the_work_back_on_the_stack() {
+        let repo = FixtureRepo::new();
+        repo.commit("a.txt", "base\n", "initial");
+        repo.write("a.txt", "stashed work\n");
+        repo.git(&["stash", "push", "-m", "work"]);
+        let stash_hash = repo.git(&["rev-parse", "stash@{0}"]).trim().to_string();
+        repo.git(&["stash", "pop"]);
+
+        let journal = ActionJournal::new();
+        journal.record(
+            ActionType::StashPop {
+                stash_name: "stash@{0}".into(),
+                stash_hash,
+            },
+            "Pop stash@{0}",
+        );
+
+        journal.undo_latest(repo.path()).expect("undo stash pop");
+
+        assert_eq!(
+            std::fs::read_to_string(repo.file_path("a.txt")).unwrap(),
+            "base\n",
+            "the working tree is clean again"
+        );
+        assert_eq!(repo.git(&["stash", "list"]).lines().count(), 1);
+    }
+
+    #[test]
+    fn undo_of_a_cherry_pick_restores_the_previous_head() {
+        let repo = FixtureRepo::new();
+        repo.commit("a.txt", "1\n", "initial");
+        repo.git(&["branch", "feature"]);
+        repo.git(&["checkout", "feature"]);
+        let picked = repo.commit("b.txt", "2\n", "feature commit");
+        repo.git(&["checkout", "main"]);
+        let before = repo.head();
+
+        let journal = ActionJournal::new();
+        journal.record(
+            ActionType::Commit {
+                previous_head: before.clone(),
+            },
+            "Cherry-pick feature commit",
+        );
+        repo.git(&["cherry-pick", &picked]);
+        assert_ne!(repo.head(), before);
+
+        journal.undo_latest(repo.path()).expect("undo cherry-pick");
+
+        assert_eq!(repo.head(), before);
+    }
+
+    #[test]
+    fn undo_checkout_to_a_deleted_branch_fails_cleanly_and_keeps_the_entry() {
+        let repo = FixtureRepo::new();
+        repo.commit("a.txt", "1\n", "initial");
+        repo.git(&["checkout", "-b", "old"]);
+
+        let journal = ActionJournal::new();
+        journal.record(
+            ActionType::Checkout {
+                previous_ref: "old".into(),
+            },
+            "Checkout main",
+        );
+        repo.git(&["checkout", "main"]);
+        repo.git(&["branch", "-D", "old"]);
+
+        let err = journal.undo_latest(repo.path()).unwrap_err();
+        assert!(err.to_string().contains("no longer exists"), "{err}");
+        assert_eq!(journal.get_history().len(), 1);
+        assert_eq!(
+            repo.git(&["rev-parse", "--abbrev-ref", "HEAD"]).trim(),
+            "main"
+        );
+    }
+
+    #[test]
+    fn journal_ref_is_the_commit_hash_when_head_is_detached() {
+        let repo = FixtureRepo::new();
+        let head = repo.commit("a.txt", "1\n", "initial");
+        assert_eq!(current_ref_for_journal(repo.path()), "main");
+        repo.git(&["checkout", "--detach"]);
+        assert_eq!(current_ref_for_journal(repo.path()), head);
     }
 }

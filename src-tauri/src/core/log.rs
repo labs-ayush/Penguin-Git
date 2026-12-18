@@ -37,10 +37,25 @@ pub struct Commit {
 /// them strictly by date, which is what makes the lane layout stable and
 /// readable. `limit` bounds the work on large repositories.
 pub fn get_log(repo_path: &Path, limit: usize) -> Result<Vec<Commit>, GitError> {
+    get_log_page(repo_path, 0, limit)
+}
+
+/// One page of [`get_log`]: skips the newest `skip` commits, then returns up
+/// to `limit`. Lets callers walk a long history in chunks instead of being
+/// stuck behind a single fixed cap.
+pub fn get_log_page(repo_path: &Path, skip: usize, limit: usize) -> Result<Vec<Commit>, GitError> {
     let limit_arg = format!("--max-count={limit}");
+    let skip_arg = format!("--skip={skip}");
     let raw = run_git(
         repo_path,
-        &["log", "--all", "--topo-order", &limit_arg, LOG_FORMAT],
+        &[
+            "log",
+            "--all",
+            "--topo-order",
+            &skip_arg,
+            &limit_arg,
+            LOG_FORMAT,
+        ],
     )?;
     Ok(parse_log(&raw))
 }
@@ -986,5 +1001,24 @@ mod tests {
         let repo = FixtureRepo::new();
         assert!(get_commit_details(repo.path(), "--pretty").is_err());
         assert!(get_commit_details(repo.path(), "-s").is_err());
+    }
+
+    #[test]
+    fn log_pages_walk_the_whole_history_without_overlap() {
+        let repo = FixtureRepo::new();
+        for i in 0..5 {
+            repo.commit("a.txt", &format!("{i}\n"), &format!("commit {i}"));
+        }
+
+        let first = get_log_page(repo.path(), 0, 2).expect("page 1");
+        let second = get_log_page(repo.path(), 2, 2).expect("page 2");
+        let third = get_log_page(repo.path(), 4, 2).expect("page 3");
+
+        assert_eq!(first.len(), 2);
+        assert_eq!(second.len(), 2);
+        assert_eq!(third.len(), 1);
+        assert_eq!(first[0].subject, "commit 4");
+        assert_eq!(second[0].subject, "commit 2");
+        assert_eq!(third[0].subject, "commit 0");
     }
 }
