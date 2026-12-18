@@ -426,6 +426,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn git_commit_diff_returns_structured_json() {
+        let fixture = FixtureRepo::new();
+        fixture.commit("file.txt", "hello\n", "initial commit");
+        let hash = fixture.commit("file.txt", "goodbye\n", "change it");
+
+        let server = PenguinMcpServer::new();
+        let json = server
+            .git_commit_diff(Parameters(GitCommitDiffArgs {
+                repo_path: fixture.path().to_string_lossy().to_string(),
+                hash,
+            }))
+            .await
+            .expect("git_commit_diff");
+
+        let files: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
+        assert_eq!(files[0]["newPath"], "file.txt");
+        assert_eq!(files[0]["status"], "modified");
+        assert_eq!(files[0]["hunks"][0]["lines"][1]["content"], "goodbye");
+    }
+
+    #[tokio::test]
     async fn test_mcp_server_git_status_and_log() {
         let fixture = FixtureRepo::new();
         fixture.commit("file.txt", "hello", "initial commit");

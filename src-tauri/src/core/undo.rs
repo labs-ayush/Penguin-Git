@@ -562,6 +562,59 @@ mod tests {
     }
 
     #[test]
+    fn undo_of_a_clean_stash_pop_puts_the_work_back_on_the_stack() {
+        let repo = FixtureRepo::new();
+        repo.commit("a.txt", "base\n", "initial");
+        repo.write("a.txt", "stashed work\n");
+        repo.git(&["stash", "push", "-m", "work"]);
+        let stash_hash = repo.git(&["rev-parse", "stash@{0}"]).trim().to_string();
+        repo.git(&["stash", "pop"]);
+
+        let journal = ActionJournal::new();
+        journal.record(
+            ActionType::StashPop {
+                stash_name: "stash@{0}".into(),
+                stash_hash,
+            },
+            "Pop stash@{0}",
+        );
+
+        journal.undo_latest(repo.path()).expect("undo stash pop");
+
+        assert_eq!(
+            std::fs::read_to_string(repo.file_path("a.txt")).unwrap(),
+            "base\n",
+            "the working tree is clean again"
+        );
+        assert_eq!(repo.git(&["stash", "list"]).lines().count(), 1);
+    }
+
+    #[test]
+    fn undo_of_a_cherry_pick_restores_the_previous_head() {
+        let repo = FixtureRepo::new();
+        repo.commit("a.txt", "1\n", "initial");
+        repo.git(&["branch", "feature"]);
+        repo.git(&["checkout", "feature"]);
+        let picked = repo.commit("b.txt", "2\n", "feature commit");
+        repo.git(&["checkout", "main"]);
+        let before = repo.head();
+
+        let journal = ActionJournal::new();
+        journal.record(
+            ActionType::Commit {
+                previous_head: before.clone(),
+            },
+            "Cherry-pick feature commit",
+        );
+        repo.git(&["cherry-pick", &picked]);
+        assert_ne!(repo.head(), before);
+
+        journal.undo_latest(repo.path()).expect("undo cherry-pick");
+
+        assert_eq!(repo.head(), before);
+    }
+
+    #[test]
     fn undo_checkout_to_a_deleted_branch_fails_cleanly_and_keeps_the_entry() {
         let repo = FixtureRepo::new();
         repo.commit("a.txt", "1\n", "initial");
