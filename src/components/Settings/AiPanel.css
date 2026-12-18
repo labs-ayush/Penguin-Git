@@ -141,3 +141,10 @@
   border: 1px solid rgba(239, 68, 68, 0.2);
   color: #f87171;
 }
+
+.ai-field-hint {
+  display: block;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--accent-red, #f87171);
+}

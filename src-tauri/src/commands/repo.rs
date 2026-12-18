@@ -39,6 +39,9 @@ pub fn open_repo(
 
 #[tauri::command]
 pub fn list_open_repos(state: State<'_, AppState>) -> Vec<RepoState> {
+    // The branch may have changed since the repo was opened, from this app
+    // or from a terminal.
+    state.refresh_head_branches();
     state.list()
 }
 

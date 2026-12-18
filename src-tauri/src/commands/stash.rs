@@ -40,14 +40,20 @@ pub fn pop_stash(
     index: usize,
     hash: String,
 ) -> Result<(), String> {
+    stash::pop_stash(Path::new(&repo_path), index, &hash).map_err(to_ipc_error)?;
+
+    // Only journal a pop that actually happened. A pop that fails (for example
+    // on a conflict, where git keeps the stash entry) must not leave an undo
+    // entry behind, or undoing it would stash the conflicted tree a second time.
     state.get_journal(&repo_path).record(
         ActionType::StashPop {
             stash_name: format!("stash@{{{index}}}"),
+            stash_hash: hash,
         },
         format!("Pop stash@{{{index}}}"),
     );
 
-    stash::pop_stash(Path::new(&repo_path), index, &hash).map_err(to_ipc_error)
+    Ok(())
 }
 
 #[tauri::command]

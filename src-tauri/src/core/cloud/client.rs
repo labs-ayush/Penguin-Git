@@ -102,11 +102,42 @@ pub struct CloudClient {
     token: Option<String>,
 }
 
+/// Builds the error for a request the server refused, keeping what the server
+/// said and its status code. A bare "Failed to fetch comments" gave the user
+/// nothing to act on: it couldn't tell an expired sign-in from a server fault.
+async fn failure_message(res: reqwest::Response, action: &str) -> String {
+    let status = res.status();
+    let body = res.text().await.unwrap_or_default();
+    let detail = serde_json::from_str::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|json| {
+            ["error", "message"]
+                .iter()
+                .find_map(|key| json[*key].as_str().map(str::to_string))
+        })
+        .unwrap_or_else(|| body.trim().chars().take(200).collect());
+
+    let mut message = format!("{action}: the server answered {status}");
+    if !detail.is_empty() {
+        message.push_str(&format!(" ({detail})"));
+    }
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        message.push_str(". Sign in to the cloud server again.");
+    }
+    message
+}
+
 impl CloudClient {
     pub fn new(server_url: &str, token: Option<&str>) -> Self {
         let trimmed_url = server_url.trim_end_matches('/');
         Self {
-            client: Client::new(),
+            // Without timeouts a request on a bad network could wait forever
+            // and leave the UI stuck on a spinner.
+            client: Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .timeout(std::time::Duration::from_secs(60))
+                .build()
+                .unwrap_or_default(),
             server_url: trimmed_url.to_string(),
             token: token.map(|s| s.to_string()),
         }
@@ -198,7 +229,7 @@ impl CloudClient {
             .map_err(|e| e.to_string())?;
 
         if !res.status().is_success() {
-            return Err("Failed to fetch cloud patches".into());
+            return Err(failure_message(res, "Failed to fetch cloud patches").await);
         }
 
         res.json::<Vec<CloudPatch>>()
@@ -224,7 +255,7 @@ impl CloudClient {
             .map_err(|e| e.to_string())?;
 
         if !res.status().is_success() {
-            return Err("Failed to add comment".into());
+            return Err(failure_message(res, "Failed to add comment").await);
         }
 
         res.json::<CloudPatchComment>()
@@ -245,7 +276,7 @@ impl CloudClient {
             .map_err(|e| e.to_string())?;
 
         if !res.status().is_success() {
-            return Err("Failed to fetch comments".into());
+            return Err(failure_message(res, "Failed to fetch comments").await);
         }
 
         res.json::<Vec<CloudPatchComment>>()
@@ -267,7 +298,7 @@ impl CloudClient {
             .map_err(|e| e.to_string())?;
 
         if !res.status().is_success() {
-            return Err("Failed to create cloud workspace".into());
+            return Err(failure_message(res, "Failed to create cloud workspace").await);
         }
 
         res.json::<CloudWorkspace>()
@@ -288,7 +319,7 @@ impl CloudClient {
             .map_err(|e| e.to_string())?;
 
         if !res.status().is_success() {
-            return Err("Failed to fetch cloud workspaces".into());
+            return Err(failure_message(res, "Failed to fetch cloud workspaces").await);
         }
 
         res.json::<Vec<CloudWorkspace>>()
@@ -300,6 +331,50 @@ impl CloudClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn serve_once(response: &'static str) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let _ = stream.write_all(response.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        format!("http://127.0.0.1:{port}")
+    }
+
+    #[tokio::test]
+    async fn list_comments_reports_what_the_server_said() {
+        let url = serve_once(
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: 25\r\nConnection: close\r\n\r\n{\"error\":\"database down\"}",
+        )
+        .await;
+        let client = CloudClient::new(&url, Some("token"));
+
+        let err = client.list_comments("p1").await.unwrap_err();
+        assert!(err.contains("500"), "status must be in the error: {err}");
+        assert!(
+            err.contains("database down"),
+            "server message must be kept: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_expired_sign_in_says_to_sign_in_again() {
+        let url = serve_once(
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        let client = CloudClient::new(&url, Some("token"));
+
+        let err = client.list_comments("p1").await.unwrap_err();
+        assert!(err.contains("401"), "{err}");
+        assert!(err.contains("Sign in"), "{err}");
+    }
 
     #[test]
     fn test_cloud_client_url_formatting() {
