@@ -12,6 +12,11 @@
   display: flex;
   align-items: center;
   gap: 3px;
+  /* Without min-width: 0 a flex child never shrinks below its content, so
+     long or many tab names pushed the + button out of view instead of
+     scrolling. */
+  min-width: 0;
+  flex: 0 1 auto;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -33,6 +38,7 @@
   border: 1px solid transparent;
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
   transition: all var(--ease-fast);
 }
 
@@ -55,6 +61,7 @@
 }
 
 .repo-tab-name {
+  min-width: 0;
   max-width: 140px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -89,6 +96,7 @@
   cursor: pointer;
   border-radius: var(--r-sm);
   margin-left: 2px;
+  flex-shrink: 0;
 }
 
 .repo-tabs-add:hover {

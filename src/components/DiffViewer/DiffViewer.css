@@ -45,8 +45,14 @@
 /* Commit detail                                                       */
 /* ------------------------------------------------------------------ */
 
+/* Capped and scrolled on its own. Uncapped, a commit touching many files grew
+   the header past the panel: the end of the file list was cut off with no way
+   to reach it, and the diff below was squeezed to nothing, its scrollbar left
+   sitting against the clipped list. */
 .commit-detail {
   flex-shrink: 0;
+  max-height: 45%;
+  overflow-y: auto;
   border-bottom: 1px solid var(--border-subtle);
   padding: 14px;
 }

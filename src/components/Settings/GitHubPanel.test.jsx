@@ -57,6 +57,42 @@ describe("GitHubPanel Component", () => {
     });
   });
 
+  it("clears an old test result once the token is edited", async () => {
+    tauriBridge.testGithubConnection.mockResolvedValue("Ayush442842q");
+    render(<GitHubPanel />);
+    await screen.findByText("Test Connection");
+
+    fireEvent.click(screen.getByText("Test Connection"));
+    await screen.findByText(/Connection successful/);
+
+    fireEvent.change(screen.getByPlaceholderText(/Token saved in Keychain/), {
+      target: { value: "ghp_different_token" },
+    });
+
+    expect(screen.queryByText(/Connection successful/)).not.toBeInTheDocument();
+  });
+
+  it("ignores a test result for a token that has since been edited", async () => {
+    let answer;
+    tauriBridge.testGithubConnection.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      })
+    );
+    render(<GitHubPanel />);
+    await screen.findByText("Test Connection");
+
+    fireEvent.click(screen.getByText("Test Connection"));
+    fireEvent.change(screen.getByPlaceholderText(/Token saved in Keychain/), {
+      target: { value: "ghp_different_token" },
+    });
+    answer("old-user");
+
+    await waitFor(() => expect(tauriBridge.testGithubConnection).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByText(/Connection successful/)).not.toBeInTheDocument();
+  });
+
   it("saves PAT on submit", async () => {
     tauriBridge.saveGithubToken.mockResolvedValue();
     render(<GitHubPanel />);

@@ -128,8 +128,12 @@
 
 .graph-col-cell {
   flex-shrink: 0;
+  /* Pinned to the row's top edge. Centred, the 36px lane drawing sat half a
+     pixel above a row whose border leaves 35px of content, and each row
+     rounded that half pixel its own way, so lanes no longer lined up from one
+     row to the next. */
+  align-self: flex-start;
   display: flex;
-  align-items: center;
   overflow: hidden;
   box-sizing: border-box;
 }
@@ -150,6 +154,7 @@
 }
 
 .graph-lanes {
+  display: block;
   flex-shrink: 0;
 }
 

@@ -38,6 +38,10 @@ pub fn get_file_history(
 }
 
 #[tauri::command]
-pub fn get_blame(repo_path: String, path: String) -> Result<Vec<diff::BlameLine>, String> {
-    diff::blame(Path::new(&repo_path), &path).map_err(to_ipc_error)
+pub fn get_blame(
+    repo_path: String,
+    path: String,
+    rev: Option<String>,
+) -> Result<Vec<diff::BlameLine>, String> {
+    diff::blame_at(Path::new(&repo_path), &path, rev.as_deref()).map_err(to_ipc_error)
 }

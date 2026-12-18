@@ -173,6 +173,12 @@
   outline: none;
 }
 
+/* The three source panes scroll together, so lines must not wrap: wrapping
+   at different points in each pane would put different lines side by side. */
+.pane-content.pane-side {
+  white-space: pre;
+}
+
 .pick-btn {
   font-size: 0.75rem;
   padding: 3px 8px;

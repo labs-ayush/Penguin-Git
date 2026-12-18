@@ -94,6 +94,15 @@ pub fn save_stash(
     message: Option<&str>,
     include_untracked: bool,
 ) -> Result<(), GitError> {
+    // git refuses to stash before the first commit ("You do not have the
+    // initial commit yet"), which surfaced as a cryptic failure. Say so plainly.
+    if run_git(repo_path, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err() {
+        return Err(GitError::ValidationError(
+            "Nothing to stash against yet: make the first commit in this repository before stashing."
+                .into(),
+        ));
+    }
+
     let mut args = vec!["stash", "push"];
     if include_untracked {
         args.push("--include-untracked");
@@ -537,5 +546,18 @@ mod tests {
         let remaining = list_stashes(repo.path()).expect("list");
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].message, "newer");
+    }
+
+    #[test]
+    fn stashing_in_a_repo_without_commits_explains_why_it_cannot() {
+        let repo = FixtureRepo::new();
+        repo.write("a.txt", "draft\n");
+
+        let err = save_stash(repo.path(), None, true).unwrap_err();
+
+        assert!(matches!(err, GitError::ValidationError(_)), "{err}");
+        assert!(err.to_string().contains("first commit"), "{err}");
+        // The draft is left exactly where it was.
+        assert!(repo.file_path("a.txt").exists());
     }
 }

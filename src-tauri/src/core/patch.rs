@@ -46,7 +46,7 @@ pub fn export_patch(repo_path: &Path, commit_range: Option<&str>) -> Result<Patc
     match commit_range {
         Some(range) => {
             reject_option_like(range)?;
-            let content = run_git(repo_path, &["format-patch", "--stdout", range])?;
+            let content = run_git(repo_path, &["format-patch", "--binary", "--stdout", range])?;
             let suggested = sanitize_filename(range);
             Ok(PatchExport {
                 content,
@@ -54,8 +54,10 @@ pub fn export_patch(repo_path: &Path, commit_range: Option<&str>) -> Result<Patc
             })
         }
         None => {
-            // Combine staged + unstaged into one diff.
-            let content = run_git(repo_path, &["diff", "--no-color", "HEAD"])?;
+            // Combine staged + unstaged into one diff. `--binary` writes the
+            // contents of changed binary files into the patch; without it git
+            // only writes "Binary files differ", which can't be applied.
+            let content = run_git(repo_path, &["diff", "--no-color", "--binary", "HEAD"])?;
             let repo_name = repo_path
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
@@ -229,6 +231,31 @@ mod tests {
 
         let content = std::fs::read_to_string(repo.file_path("a.txt")).unwrap();
         assert_eq!(content, "modified\n");
+    }
+
+    #[test]
+    fn working_tree_patch_carries_binary_changes() {
+        let repo = FixtureRepo::new();
+        let original: Vec<u8> = (0u8..=255).collect();
+        std::fs::write(repo.file_path("logo.bin"), &original).unwrap();
+        repo.git(&["add", "logo.bin"]);
+        repo.commit("a.txt", "v1\n", "Initial commit");
+
+        let changed: Vec<u8> = (0u8..=255).rev().chain([0, 1, 2]).collect();
+        std::fs::write(repo.file_path("logo.bin"), &changed).unwrap();
+        let patch = export_patch(repo.path(), None).unwrap();
+        assert!(
+            patch.content.contains("GIT binary patch"),
+            "binary contents should be in the patch: {}",
+            patch.content
+        );
+
+        repo.git(&["checkout", "--", "logo.bin"]);
+        let preview = preview_patch(repo.path(), &patch.content).unwrap();
+        assert!(preview.applies_cleanly, "{:?}", preview.check_error);
+
+        apply_patch(repo.path(), &patch.content).expect("binary patch should apply");
+        assert_eq!(std::fs::read(repo.file_path("logo.bin")).unwrap(), changed);
     }
 
     #[test]
