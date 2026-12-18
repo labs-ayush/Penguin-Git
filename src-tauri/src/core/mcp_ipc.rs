@@ -77,6 +77,13 @@ pub fn start_mcp_event_listeners(app_handle: AppHandle) {
                                     .chain(read_half);
                                 let server = PenguinMcpServer::new();
                                 let _ = server.serve((chained_read, write_half)).await;
+                            } else if let Some(reply) = disabled_server_reply(&line) {
+                                // Answer instead of hanging up silently, so the
+                                // client can tell the user what to switch on.
+                                use tokio::io::AsyncWriteExt;
+                                let mut stream = reader.into_inner();
+                                let _ = stream.write_all(reply.as_bytes()).await;
+                                let _ = stream.shutdown().await;
                             }
                         }
                     });
@@ -84,6 +91,23 @@ pub fn start_mcp_event_listeners(app_handle: AppHandle) {
             }
         }
     });
+}
+
+/// The JSON-RPC error sent back for a request that arrives while the built-in
+/// MCP server is switched off. Notifications (no `id`) get no reply, as
+/// JSON-RPC requires; a line that isn't JSON-RPC at all gets none either.
+pub(crate) fn disabled_server_reply(line: &str) -> Option<String> {
+    let request: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+    let id = request.get("id")?.clone();
+    let reply = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": -32000,
+            "message": "Penguin Git's built-in MCP server is turned off. Turn it on in Penguin Git's settings, then try again."
+        }
+    });
+    Some(format!("{reply}\n"))
 }
 
 fn emit_mcp_event(app: &AppHandle, tool: &str, repo_path: &str) {
@@ -118,4 +142,32 @@ fn emit_mcp_event(app: &AppHandle, tool: &str, repo_path: &str) {
         REPO_CHANGED_EVENT,
         &serde_json::json!({ "repoId": repo_id }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_request_to_the_disabled_server_gets_an_error_reply() {
+        let reply =
+            disabled_server_reply(r#"{"jsonrpc":"2.0","id":7,"method":"initialize","params":{}}"#)
+                .expect("a request with an id must be answered");
+        let value: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(value["id"], 7);
+        assert_eq!(value["error"]["code"], -32000);
+        assert!(value["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("turned off"));
+    }
+
+    #[test]
+    fn notifications_and_garbage_get_no_reply() {
+        assert!(
+            disabled_server_reply(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+                .is_none()
+        );
+        assert!(disabled_server_reply("not json").is_none());
+    }
 }

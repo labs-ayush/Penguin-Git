@@ -12,6 +12,12 @@ const LANE_ORIGIN = 14;
 const DOT_RADIUS = 7;
 const BRANCH_COLORS = 8;
 
+// Shared fallbacks for a repo whose history hasn't loaded yet. A fresh `[]` or
+// `{}` on every render would look like new data to the memos below and make
+// them redo the row and lane layout each time anything in the store changes.
+const NO_COMMITS = [];
+const NO_LAYOUT = { rows: [], laneCount: 0 };
+
 /** Hash of the synthesized row representing uncommitted work. */
 export const WIP_ROW_HASH = "__wip__";
 
@@ -180,8 +186,8 @@ function RefBadge({ name }) {
 export default function CommitGraph({ style }) {
   const activeRepoId = useRepoStore((s) => s.activeRepoId);
   const slice = useRepoStore((s) => s.repos[activeRepoId]);
-  const commits = slice?.commits || [];
-  const layout = slice?.layout || { rows: [], laneCount: 0 };
+  const commits = slice?.commits || NO_COMMITS;
+  const layout = slice?.layout || NO_LAYOUT;
   const status = slice?.status;
   const selectedCommit = slice?.selectedCommit;
   const selectCommit = useRepoStore((s) => s.selectCommit);
@@ -192,9 +198,15 @@ export default function CommitGraph({ style }) {
   const [explainCommitHash, setExplainCommitHash] = useState(null);
   const scrollRef = useRef(null);
 
-  const hasUncommittedWork =
-    !!status &&
-    (status.staged.length > 0 || status.unstaged.length > 0 || status.untracked.length > 0);
+  // A count, not the status object: every refresh brings a new status object
+  // even when nothing changed, and the rows only depend on how many changes
+  // there are.
+  const changeCount = status
+    ? (status.staged?.length || 0) +
+      (status.unstaged?.length || 0) +
+      (status.untracked?.length || 0)
+    : 0;
+  const hasUncommittedWork = changeCount > 0;
 
   /**
    * Commits joined to their lane assignments, with a synthesized WIP row on top
@@ -221,11 +233,6 @@ export default function CommitGraph({ style }) {
       outgoing: tipRow ? [{ lane: tipRow.lane, target: tipRow.hash }] : [],
       mergedFrom: [],
     };
-    const changeCount =
-      (status.staged?.length || 0) +
-      (status.unstaged?.length || 0) +
-      (status.untracked?.length || 0);
-
     return [
       {
         isWip: true,
@@ -241,7 +248,7 @@ export default function CommitGraph({ style }) {
       },
       ...commitRows,
     ];
-  }, [commits, layout, filter, hasUncommittedWork, status]);
+  }, [commits, layout, filter, hasUncommittedWork, changeCount]);
 
   // React Compiler warns that it can't memoize a component using this hook,
   // because `useVirtualizer` returns functions. That's inherent to the library
@@ -281,7 +288,7 @@ export default function CommitGraph({ style }) {
     const headerEl = document.querySelector(".graph-column-headers");
     if (!headerEl) return;
     const rect = headerEl.getBoundingClientRect();
-    const newWidth = Math.max(80, Math.min(500, e.clientX - rect.left));
+    const newWidth = Math.round(Math.max(80, Math.min(500, e.clientX - rect.left)));
     setBranchWidth(newWidth);
   }, []);
 
@@ -289,7 +296,7 @@ export default function CommitGraph({ style }) {
     const branchColEl = document.querySelector(".col-header.branch-tag-col");
     if (!branchColEl) return;
     const rect = branchColEl.getBoundingClientRect();
-    const newWidth = Math.max(60, Math.min(600, e.clientX - rect.right));
+    const newWidth = Math.round(Math.max(60, Math.min(600, e.clientX - rect.right)));
     setUserGraphWidth(newWidth);
   }, []);
 

@@ -75,7 +75,8 @@ export const getCommitFileDiff = (repoPath, hash, path) =>
 export const getFileHistory = (repoPath, path, limit = 100) =>
   invoke("get_file_history", { repoPath, path, limit });
 
-export const getBlame = (repoPath, path) => invoke("get_blame", { repoPath, path });
+export const getBlame = (repoPath, path, rev = null) =>
+  invoke("get_blame", { repoPath, path, rev: rev || null });
 
 // -- staging ------------------------------------------------------------------
 

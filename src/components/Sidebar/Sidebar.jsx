@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRepoStore } from "../../store/repoStore";
+import { getGithubToken } from "../../services/tauriBridge";
 import BranchPanel from "./BranchPanel";
 import StashPanel from "./StashPanel";
 import SubmodulePanel from "../SubmodulePanel/SubmodulePanel";
@@ -20,6 +21,23 @@ export default function Sidebar() {
     origin: true,
   });
 
+  // The token lives in the system keyring, not localStorage; ask the backend
+  // whether one is saved.
+  const [hasGithubToken, setHasGithubToken] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    getGithubToken()
+      .then((saved) => {
+        if (!cancelled) setHasGithubToken(Boolean(saved));
+      })
+      .catch(() => {
+        if (!cancelled) setHasGithubToken(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const togglePrGroup = (key) => {
     setExpandedPrGroups((prev) => ({ ...prev, [key]: !prev[key] }));
   };
@@ -36,8 +54,6 @@ export default function Sidebar() {
           (r.fetchUrl && r.fetchUrl.toLowerCase().includes(query))
       )
     : remotes;
-
-  const githubToken = localStorage.getItem("penguingit:github-token");
 
   const remotesLabel = query
     ? `Remotes (${filteredRemotes.length}/${remotes.length})`
@@ -278,8 +294,8 @@ export default function Sidebar() {
           <div className="sidebar-integration-row">
             <span className="integration-icon">🐙</span>
             <span className="integration-name">GitHub Token</span>
-            <span className={`badge ${githubToken ? "badge-green" : "badge-orange"}`}>
-              {githubToken ? "Connected" : "Not Set"}
+            <span className={`badge ${hasGithubToken ? "badge-green" : "badge-orange"}`}>
+              {hasGithubToken ? "Connected" : "Not Set"}
             </span>
           </div>
         </div>
