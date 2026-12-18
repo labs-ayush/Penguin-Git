@@ -119,7 +119,25 @@ pub struct BlameLine {
 /// line is self-contained and we never have to carry state across git's
 /// abbreviated repeat-blocks.
 pub fn blame(repo_path: &Path, path: &str) -> Result<Vec<BlameLine>, GitError> {
-    let raw = run_git(repo_path, &["blame", "--line-porcelain", "--", path])?;
+    blame_at(repo_path, path, None)
+}
+
+/// Per-line authorship for a file as it was at `rev` (a commit, branch or
+/// tag), or the working copy when `rev` is `None`. Lets a history view blame
+/// the version the user is looking at rather than today's file.
+pub fn blame_at(
+    repo_path: &Path,
+    path: &str,
+    rev: Option<&str>,
+) -> Result<Vec<BlameLine>, GitError> {
+    let mut args = vec!["blame", "--line-porcelain"];
+    if let Some(rev) = rev.filter(|r| !r.trim().is_empty()) {
+        reject_option_like(rev)?;
+        args.push(rev);
+    }
+    args.push("--");
+    args.push(path);
+    let raw = run_git(repo_path, &args)?;
     Ok(parse_blame(&raw))
 }
 
@@ -178,10 +196,339 @@ fn is_header_line(line: &str) -> bool {
             .is_some_and(|first| first.len() == 40 && first.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
+/// One file's change, as the MCP diff tools return it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileDiff {
+    /// Path before the change; `None` for an added file.
+    pub old_path: Option<String>,
+    /// Path after the change; `None` for a deleted file.
+    pub new_path: Option<String>,
+    /// `added`, `deleted`, `renamed`, `copied` or `modified`.
+    pub status: String,
+    pub binary: bool,
+    pub additions: usize,
+    pub deletions: usize,
+    pub hunks: Vec<DiffHunk>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffHunk {
+    pub old_start: u32,
+    pub old_lines: u32,
+    pub new_start: u32,
+    pub new_lines: u32,
+    /// Text after the second `@@`, usually the enclosing function.
+    pub section: String,
+    pub lines: Vec<DiffLine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffLine {
+    /// `context`, `add` or `remove`.
+    pub kind: String,
+    pub content: String,
+}
+
+/// Parses `git diff` / `git show` unified output into one entry per file.
+///
+/// The MCP diff tools used to hand back the raw text, which clients then had
+/// to re-parse themselves (and often got wrong for renames, binary files and
+/// paths with spaces). Anything before the first `diff --git` line, such as a
+/// commit header, is skipped.
+pub fn parse_unified_diff(raw: &str) -> Vec<FileDiff> {
+    let mut files: Vec<FileDiff> = Vec::new();
+
+    for line in raw.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            let (old, new) = split_diff_git_paths(rest);
+            files.push(FileDiff {
+                old_path: old,
+                new_path: new,
+                status: "modified".to_string(),
+                binary: false,
+                additions: 0,
+                deletions: 0,
+                hunks: Vec::new(),
+            });
+            continue;
+        }
+        let Some(file) = files.last_mut() else {
+            continue;
+        };
+
+        if let Some(hunk) = file.hunks.last_mut() {
+            let (kind, content) = match line.as_bytes().first() {
+                Some(b'+') => ("add", &line[1..]),
+                Some(b'-') => ("remove", &line[1..]),
+                Some(b' ') => ("context", &line[1..]),
+                // An empty line inside a hunk is a context line whose
+                // leading space was trimmed by an editor or transport.
+                None => ("context", ""),
+                Some(b'\\') => continue, // "\ No newline at end of file"
+                _ => ("", ""),
+            };
+            if !kind.is_empty() {
+                match kind {
+                    "add" => file.additions += 1,
+                    "remove" => file.deletions += 1,
+                    _ => {}
+                }
+                hunk.lines.push(DiffLine {
+                    kind: kind.to_string(),
+                    content: content.to_string(),
+                });
+                continue;
+            }
+        }
+
+        if let Some(header) = line.strip_prefix("@@ ") {
+            if let Some(hunk) = parse_hunk_header(header) {
+                file.hunks.push(hunk);
+            }
+        } else if line.starts_with("new file mode") {
+            file.status = "added".to_string();
+            file.old_path = None;
+        } else if line.starts_with("deleted file mode") {
+            file.status = "deleted".to_string();
+            file.new_path = None;
+        } else if let Some(path) = line.strip_prefix("rename from ") {
+            file.status = "renamed".to_string();
+            file.old_path = Some(unquote_git_path(path));
+        } else if let Some(path) = line.strip_prefix("rename to ") {
+            file.new_path = Some(unquote_git_path(path));
+        } else if let Some(path) = line.strip_prefix("copy from ") {
+            file.status = "copied".to_string();
+            file.old_path = Some(unquote_git_path(path));
+        } else if let Some(path) = line.strip_prefix("copy to ") {
+            file.new_path = Some(unquote_git_path(path));
+        } else if line.starts_with("Binary files ") || line == "GIT binary patch" {
+            file.binary = true;
+        } else if let Some(path) = line.strip_prefix("--- ") {
+            file.old_path = strip_side_prefix(path, "a/");
+        } else if let Some(path) = line.strip_prefix("+++ ") {
+            file.new_path = strip_side_prefix(path, "b/");
+        }
+    }
+
+    files
+}
+
+/// Reads `-12,3 +12,4 @@ fn name` (the part after the leading `@@ `).
+fn parse_hunk_header(header: &str) -> Option<DiffHunk> {
+    let (ranges, section) = header.split_once("@@")?;
+    let mut parts = ranges.split_whitespace();
+    let (old_start, old_lines) = parse_range(parts.next()?.strip_prefix('-')?)?;
+    let (new_start, new_lines) = parse_range(parts.next()?.strip_prefix('+')?)?;
+    Some(DiffHunk {
+        old_start,
+        old_lines,
+        new_start,
+        new_lines,
+        section: section.trim().to_string(),
+        lines: Vec::new(),
+    })
+}
+
+/// `12,3` -> (12, 3); a bare `12` means one line.
+fn parse_range(range: &str) -> Option<(u32, u32)> {
+    match range.split_once(',') {
+        Some((start, len)) => Some((start.parse().ok()?, len.parse().ok()?)),
+        None => Some((range.parse().ok()?, 1)),
+    }
+}
+
+/// `a/src/x.rs` -> `src/x.rs`, `/dev/null` -> `None`, quoted paths decoded.
+fn strip_side_prefix(path: &str, prefix: &str) -> Option<String> {
+    let path = path.trim_end_matches('\t');
+    if path == "/dev/null" {
+        return None;
+    }
+    let path = unquote_git_path(path);
+    Some(path.strip_prefix(prefix).unwrap_or(&path).to_string())
+}
+
+/// Splits the rest of a `diff --git a/x b/y` line into its two paths. Used
+/// as a first guess; `---`/`+++` and rename lines, when present, override it.
+fn split_diff_git_paths(rest: &str) -> (Option<String>, Option<String>) {
+    if rest.starts_with('"') {
+        // Quoted old path: read up to its closing quote.
+        let mut escaped = false;
+        for (i, c) in rest.char_indices().skip(1) {
+            match c {
+                '\\' if !escaped => escaped = true,
+                '"' if !escaped => {
+                    let old = &rest[..=i];
+                    let new = rest[i + 1..].trim_start();
+                    return (strip_side_prefix(old, "a/"), strip_side_prefix(new, "b/"));
+                }
+                _ => escaped = false,
+            }
+        }
+        return (None, None);
+    }
+    // Unquoted: both sides are usually the same path, so split in the middle
+    // at " b/" when the halves match, falling back to the last " b/".
+    let mut candidates = rest
+        .match_indices(" b/")
+        .map(|(i, _)| i)
+        .collect::<Vec<_>>();
+    candidates.sort_by_key(|i| (rest.len() as isize / 2 - *i as isize).abs());
+    match candidates.first() {
+        Some(&i) => (
+            strip_side_prefix(&rest[..i], "a/"),
+            strip_side_prefix(&rest[i + 1..], "b/"),
+        ),
+        None => (None, None),
+    }
+}
+
+/// Decodes git's C-style quoting (`"dir/caf\303\251 file.txt"`) used for
+/// paths with spaces at the ends, quotes, backslashes or non-ASCII bytes.
+fn unquote_git_path(path: &str) -> String {
+    let Some(inner) = path.strip_prefix('"').and_then(|p| p.strip_suffix('"')) else {
+        return path.to_string();
+    };
+    let mut bytes = Vec::with_capacity(inner.len());
+    let mut chars = inner.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            let mut buf = [0u8; 4];
+            bytes.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+            continue;
+        }
+        match chars.next() {
+            Some('n') => bytes.push(b'\n'),
+            Some('t') => bytes.push(b'\t'),
+            Some('r') => bytes.push(b'\r'),
+            Some('a') => bytes.push(0x07),
+            Some('b') => bytes.push(0x08),
+            Some('f') => bytes.push(0x0c),
+            Some('v') => bytes.push(0x0b),
+            Some(d @ '0'..='7') => {
+                let mut value = d.to_digit(8).unwrap_or(0);
+                for _ in 0..2 {
+                    match chars.peek().and_then(|c| c.to_digit(8)) {
+                        Some(digit) => {
+                            value = value * 8 + digit;
+                            chars.next();
+                        }
+                        None => break,
+                    }
+                }
+                bytes.push(value as u8);
+            }
+            Some(other) => {
+                let mut buf = [0u8; 4];
+                bytes.extend_from_slice(other.encode_utf8(&mut buf).as_bytes());
+            }
+            None => bytes.push(b'\\'),
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::test_support::FixtureRepo;
+
+    #[test]
+    fn parse_unified_diff_reads_modified_added_deleted_renamed_and_binary_files() {
+        let raw = "\
+diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,3 +1,3 @@ fn main()
+ keep
+-old
++new
+ keep
+\\ No newline at end of file
+diff --git a/added.txt b/added.txt
+new file mode 100644
+index 0000000..3333333
+--- /dev/null
++++ b/added.txt
+@@ -0,0 +1 @@
++hello
+diff --git a/gone.txt b/gone.txt
+deleted file mode 100644
+index 4444444..0000000
+--- a/gone.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-bye
+diff --git a/old name.txt b/new name.txt
+similarity index 100%
+rename from old name.txt
+rename to new name.txt
+diff --git a/logo.png b/logo.png
+index 5555555..6666666 100644
+Binary files a/logo.png and b/logo.png differ
+diff --git \"a/caf\\303\\251.txt\" \"b/caf\\303\\251.txt\"
+index 7777777..8888888 100644
+--- \"a/caf\\303\\251.txt\"
++++ \"b/caf\\303\\251.txt\"
+@@ -1 +1 @@
+-a
++b
+";
+        let files = parse_unified_diff(raw);
+        assert_eq!(files.len(), 6);
+
+        let modified = &files[0];
+        assert_eq!(modified.status, "modified");
+        assert_eq!(modified.new_path.as_deref(), Some("src/lib.rs"));
+        assert_eq!((modified.additions, modified.deletions), (1, 1));
+        let hunk = &modified.hunks[0];
+        assert_eq!(
+            (
+                hunk.old_start,
+                hunk.old_lines,
+                hunk.new_start,
+                hunk.new_lines
+            ),
+            (1, 3, 1, 3)
+        );
+        assert_eq!(hunk.section, "fn main()");
+        let kinds: Vec<&str> = hunk.lines.iter().map(|l| l.kind.as_str()).collect();
+        assert_eq!(kinds, ["context", "remove", "add", "context"]);
+        assert_eq!(hunk.lines[2].content, "new");
+
+        assert_eq!(files[1].status, "added");
+        assert_eq!(files[1].old_path, None);
+        assert_eq!(
+            files[1].hunks[0].new_lines, 1,
+            "a bare start means one line"
+        );
+
+        assert_eq!(files[2].status, "deleted");
+        assert_eq!(files[2].new_path, None);
+
+        assert_eq!(files[3].status, "renamed");
+        assert_eq!(files[3].old_path.as_deref(), Some("old name.txt"));
+        assert_eq!(files[3].new_path.as_deref(), Some("new name.txt"));
+
+        assert!(files[4].binary);
+        assert_eq!(files[5].new_path.as_deref(), Some("café.txt"));
+    }
+
+    #[test]
+    fn diff_repo_output_parses_into_files() {
+        let repo = FixtureRepo::new();
+        repo.commit("dir with space/a.txt", "one\ntwo\n", "Initial commit");
+        repo.write("dir with space/a.txt", "one\nTWO\n");
+
+        let files = parse_unified_diff(&diff_repo(repo.path(), false).expect("diff"));
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].old_path.as_deref(), Some("dir with space/a.txt"));
+        assert_eq!(files[0].new_path.as_deref(), Some("dir with space/a.txt"));
+        assert_eq!((files[0].additions, files[0].deletions), (1, 1));
+    }
 
     #[test]
     fn diff_file_shows_unstaged_edits() {
@@ -481,5 +828,26 @@ mod tests {
         let diff = diff_file(repo.path(), "a.txt", false).expect("diff");
 
         assert!(diff.trim().is_empty(), "got: {diff}");
+    }
+
+    #[test]
+    fn blame_at_a_commit_reads_that_version_of_the_file() {
+        let repo = FixtureRepo::new();
+        let first = repo.commit("a.txt", "old line\n", "first");
+        repo.commit("a.txt", "new line\n", "second");
+
+        let now = blame_at(repo.path(), "a.txt", None).expect("blame now");
+        let then = blame_at(repo.path(), "a.txt", Some(&first)).expect("blame then");
+
+        assert_eq!(now[0].content, "new line");
+        assert_eq!(then[0].content, "old line");
+        assert_eq!(then[0].hash, first);
+    }
+
+    #[test]
+    fn blame_at_rejects_option_like_revisions() {
+        let repo = FixtureRepo::new();
+        repo.commit("a.txt", "x\n", "first");
+        assert!(blame_at(repo.path(), "a.txt", Some("--reverse")).is_err());
     }
 }

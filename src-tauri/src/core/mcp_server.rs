@@ -1,7 +1,7 @@
 use rmcp::schemars::JsonSchema;
 use rmcp::{
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
-    model::ServerInfo,
+    model::ServerConfig,
     tool, tool_handler, tool_router, ServerHandler,
 };
 use serde::{Deserialize, Serialize};
@@ -30,8 +30,8 @@ impl Default for PenguinMcpServer {
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for PenguinMcpServer {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(
             rmcp::model::ServerCapabilities::builder()
                 .enable_tools()
                 .build(),
@@ -39,12 +39,18 @@ impl ServerHandler for PenguinMcpServer {
     }
 }
 
+/// Page size for `git_log` when the caller doesn't give a limit.
+const DEFAULT_LOG_LIMIT: usize = 500;
+
 // -- Input Schemas -----------------------------------------------------------
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct GitLogArgs {
     pub repo_path: String,
+    /// Maximum commits to return (default 500).
     pub limit: Option<usize>,
+    /// Commits to skip from the newest, for reading long histories page by page.
+    pub skip: Option<usize>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -107,7 +113,10 @@ pub struct GitPushArgs {
     pub repo_path: String,
     pub remote: Option<String>,
     pub branch: Option<String>,
+    /// Overwrite the remote branch (uses `--force-with-lease`).
     pub force: Option<bool>,
+    /// Set the pushed branch's upstream (`-u`).
+    pub set_upstream: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -157,12 +166,15 @@ pub struct GitDiscardFileChangesArgs {
 
 #[tool_router(router = tool_router)]
 impl PenguinMcpServer {
-    #[tool(description = "Get commit history log for a repository")]
+    #[tool(
+        description = "Get commit history log for a repository, newest first. Returns up to `limit` commits (default 500); pass `skip` to read further pages of a long history."
+    )]
     pub async fn git_log(&self, params: Parameters<GitLogArgs>) -> Result<String, String> {
         let args = params.0;
         let path = Path::new(&args.repo_path);
-        let limit = args.limit.unwrap_or(500);
-        let commits = log::get_log(path, limit).map_err(|e| e.to_string())?;
+        let limit = args.limit.unwrap_or(DEFAULT_LOG_LIMIT);
+        let skip = args.skip.unwrap_or(0);
+        let commits = log::get_log_page(path, skip, limit).map_err(|e| e.to_string())?;
         serde_json::to_string_pretty(&commits).map_err(|e| e.to_string())
     }
 
@@ -174,26 +186,32 @@ impl PenguinMcpServer {
         serde_json::to_string_pretty(&status).map_err(|e| e.to_string())
     }
 
-    #[tool(description = "Get diff for a file or the entire repository")]
+    #[tool(
+        description = "Get the uncommitted changes to one file or the whole repository (set staged to see what is staged instead). Returns a JSON array with one entry per file: oldPath, newPath, status (added, deleted, renamed, copied or modified), binary, additions, deletions and hunks; each hunk has oldStart, oldLines, newStart, newLines, section and lines of kind context, add or remove."
+    )]
     pub async fn git_diff(&self, params: Parameters<GitDiffArgs>) -> Result<String, String> {
         let args = params.0;
         let path = Path::new(&args.repo_path);
         let staged = args.staged.unwrap_or(false);
-        if let Some(file_path) = args.path {
-            diff::diff_file(path, &file_path, staged).map_err(|e| e.to_string())
+        let raw = if let Some(file_path) = args.path {
+            diff::diff_file(path, &file_path, staged).map_err(|e| e.to_string())?
         } else {
-            diff::diff_repo(path, staged).map_err(|e| e.to_string())
-        }
+            diff::diff_repo(path, staged).map_err(|e| e.to_string())?
+        };
+        serde_json::to_string_pretty(&diff::parse_unified_diff(&raw)).map_err(|e| e.to_string())
     }
 
-    #[tool(description = "Get diff of a specific commit")]
+    #[tool(
+        description = "Get the changes a commit made. Returns the same JSON shape as git_diff: one entry per file with its paths, status, counts and hunks."
+    )]
     pub async fn git_commit_diff(
         &self,
         params: Parameters<GitCommitDiffArgs>,
     ) -> Result<String, String> {
         let args = params.0;
         let path = Path::new(&args.repo_path);
-        diff::diff_commit(path, &args.hash).map_err(|e| e.to_string())
+        let raw = diff::diff_commit(path, &args.hash).map_err(|e| e.to_string())?;
+        serde_json::to_string_pretty(&diff::parse_unified_diff(&raw)).map_err(|e| e.to_string())
     }
 
     #[tool(description = "Stage a file for commit")]
@@ -266,8 +284,15 @@ impl PenguinMcpServer {
         let args = params.0;
         let path = Path::new(&args.repo_path);
         let force = args.force.unwrap_or(false);
-        remote::push(path, args.remote.as_deref(), args.branch.as_deref(), force)
-            .map_err(|e| e.to_string())?;
+        let set_upstream = args.set_upstream.unwrap_or(false);
+        remote::push_with_options(
+            path,
+            args.remote.as_deref(),
+            args.branch.as_deref(),
+            set_upstream,
+            force,
+        )
+        .map_err(|e| e.to_string())?;
         mcp_event::notify_mcp_mutation("git_push", &args.repo_path).await;
         Ok("Pushed successfully".to_string())
     }
@@ -378,6 +403,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn git_diff_returns_structured_json() {
+        let fixture = FixtureRepo::new();
+        fixture.commit("file.txt", "hello\n", "initial commit");
+        fixture.write("file.txt", "goodbye\n");
+
+        let server = PenguinMcpServer::new();
+        let json = server
+            .git_diff(Parameters(GitDiffArgs {
+                repo_path: fixture.path().to_string_lossy().to_string(),
+                path: None,
+                staged: None,
+            }))
+            .await
+            .expect("git_diff");
+
+        let files: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
+        assert_eq!(files[0]["newPath"], "file.txt");
+        assert_eq!(files[0]["status"], "modified");
+        assert_eq!(files[0]["hunks"][0]["lines"][0]["kind"], "remove");
+        assert_eq!(files[0]["hunks"][0]["lines"][1]["content"], "goodbye");
+    }
+
+    #[tokio::test]
+    async fn git_commit_diff_returns_structured_json() {
+        let fixture = FixtureRepo::new();
+        fixture.commit("file.txt", "hello\n", "initial commit");
+        let hash = fixture.commit("file.txt", "goodbye\n", "change it");
+
+        let server = PenguinMcpServer::new();
+        let json = server
+            .git_commit_diff(Parameters(GitCommitDiffArgs {
+                repo_path: fixture.path().to_string_lossy().to_string(),
+                hash,
+            }))
+            .await
+            .expect("git_commit_diff");
+
+        let files: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
+        assert_eq!(files[0]["newPath"], "file.txt");
+        assert_eq!(files[0]["status"], "modified");
+        assert_eq!(files[0]["hunks"][0]["lines"][1]["content"], "goodbye");
+    }
+
+    #[tokio::test]
     async fn test_mcp_server_git_status_and_log() {
         let fixture = FixtureRepo::new();
         fixture.commit("file.txt", "hello", "initial commit");
@@ -397,6 +466,7 @@ mod tests {
             .git_log(Parameters(GitLogArgs {
                 repo_path: fixture.path().to_string_lossy().to_string(),
                 limit: Some(10),
+                skip: None,
             }))
             .await;
 

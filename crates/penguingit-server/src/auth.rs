@@ -80,6 +80,16 @@ pub fn generate_opaque_token() -> String {
     hex::encode(bytes)
 }
 
+/// Deletes login tokens past their expiry. The auth check already ignores
+/// them, so they could never be used again, but nothing removed them and the
+/// table kept every token ever issued.
+pub async fn purge_expired_tokens(db: &sqlx::PgPool) -> Result<u64, sqlx::Error> {
+    let result = sqlx::query("DELETE FROM tokens WHERE expires_at <= now()")
+        .execute(db)
+        .await?;
+    Ok(result.rows_affected())
+}
+
 pub fn hash_password(password: &str) -> Result<String, ApiError> {
     let argon2 = Argon2::default();
     argon2

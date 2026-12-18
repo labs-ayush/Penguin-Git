@@ -48,7 +48,10 @@ pub fn discard_file_changes(repo_path: &Path, path: &str) -> Result<(), GitError
 /// `clean -f` limited to the single path, so it can't cascade into deleting
 /// anything the caller didn't name.
 pub fn discard_untracked(repo_path: &Path, path: &str) -> Result<(), GitError> {
-    run_git(repo_path, &["clean", "-f", "--", path])?;
+    // `-d` so an untracked folder is removed too. Recent git already removes a
+    // folder that is named explicitly, but older versions (and anything that
+    // passes a path inside one) leave the folder behind without it.
+    run_git(repo_path, &["clean", "-f", "-d", "--", path])?;
     Ok(())
 }
 
@@ -106,6 +109,20 @@ mod tests {
             repo.file_path("keep.txt").exists(),
             "clean must not cascade"
         );
+    }
+
+    #[test]
+    fn discard_untracked_removes_a_whole_untracked_folder() {
+        let repo = FixtureRepo::new();
+        repo.commit("seed.txt", "x", "Initial commit");
+        repo.write("build/out/a.o", "a");
+        repo.write("build/b.o", "b");
+        repo.write("keep.txt", "keep me");
+
+        discard_untracked(repo.path(), "build/").expect("clean folder");
+
+        assert!(!repo.file_path("build").exists(), "the folder must be gone");
+        assert!(repo.file_path("keep.txt").exists());
     }
 
     #[test]

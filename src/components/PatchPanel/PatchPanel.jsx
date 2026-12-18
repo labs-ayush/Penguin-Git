@@ -78,7 +78,7 @@ export default function PatchPanel({ isOpen, onClose }) {
       const result = await applyPatch(activeRepoPath, preview.rawContent);
       setStatusMessage({ type: "success", text: `✓ ${result}` });
       setPreview(null);
-      useRepoStore.getState().refreshRepo(activeRepoId);
+      useRepoStore.getState().refresh(activeRepoId);
     } catch (err) {
       setStatusMessage({ type: "error", text: `Apply failed: ${err.message || String(err)}` });
     } finally {
