@@ -37,7 +37,7 @@ thiserror = "2"
 anyhow = "1"
 notify = "8"
 tempfile = "3"
-rusqlite = { version = "0.41", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 tokio = { version = "1", features = ["full"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 keyring = "4"
