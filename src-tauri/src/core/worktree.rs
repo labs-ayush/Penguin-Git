@@ -195,7 +195,7 @@ prunable gitdir file points to non-existent location
     #[test]
     fn list_add_and_remove_worktrees_on_real_repo() {
         let repo = FixtureRepo::new();
-        repo.commit_file("README.md", "hello\n", "initial");
+        repo.commit("README.md", "hello\n", "initial");
 
         let initial = list_worktrees(repo.path()).expect("list initial");
         assert_eq!(initial.len(), 1);
@@ -221,7 +221,7 @@ prunable gitdir file points to non-existent location
     #[test]
     fn rejects_flag_like_arguments_and_empty_values() {
         let repo = FixtureRepo::new();
-        repo.commit_file("a.txt", "a\n", "initial");
+        repo.commit("a.txt", "a\n", "initial");
 
         assert!(add_worktree(repo.path(), Path::new("-b"), "main", false).is_err());
         assert!(add_worktree(repo.path(), Path::new("/tmp/wt-bad"), "--detach", false).is_err());

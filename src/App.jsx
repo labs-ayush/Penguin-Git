@@ -135,7 +135,8 @@ function Header({ panels }) {
               className="toolbar-btn"
               disabled={busy || !latestStash}
               onClick={() =>
-                latestStash && run((path) => git.popStash(path, latestStash.index, latestStash.hash))
+                latestStash &&
+                run((path) => git.popStash(path, latestStash.index, latestStash.hash))
               }
               title="Pop latest stash"
             >
