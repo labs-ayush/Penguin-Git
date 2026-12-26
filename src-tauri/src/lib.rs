@@ -99,6 +99,10 @@ pub fn run() {
             commands::submodule::get_submodules,
             commands::submodule::init_submodule,
             commands::submodule::update_submodule,
+            // worktree
+            commands::worktree::get_worktrees,
+            commands::worktree::add_worktree,
+            commands::worktree::remove_worktree,
             // ai & stage hunk
             commands::ai::save_ai_config,
             commands::ai::get_ai_config,
