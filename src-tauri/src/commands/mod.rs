@@ -26,6 +26,7 @@ pub mod status;
 pub mod submodule;
 pub mod undo;
 pub mod workspace;
+pub mod worktree;
 
 use crate::core::GitError;
 

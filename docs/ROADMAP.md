@@ -4,7 +4,7 @@ PenguinGit is being built into a full local-first, Linux-native clone of GitKrak
 
 This is a living document. Check the boxes off as phases land; update the status column as work progresses.
 
-**Last updated:** 2026-08-05 · **Current phase:** 0 through 7 all have real, tested, UI-wired implementations. The one confirmed gap is worktree support (part of Phase 3) — see its row below.
+**Last updated:** 2026-12-26 · **Current phase:** 0 through 7 all have real, tested, UI-wired implementations, including Git worktree support (`core::worktree`, IPC commands, and `WorktreePanel`).
 
 ## Guiding principles
 
@@ -16,16 +16,16 @@ This is a living document. Check the boxes off as phases land; update the status
 
 ## Phases
 
-| #   | Phase                                          | Goal                                                                                                                                                                   | Status                          |
-| --- | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
-| 0   | Scaffolding & CI                               | Tooling, linting, testing, and CI foundation before any feature code                                                                                                   | ✅ Done                         |
-| 1   | Core git engine & core UI                      | Status, staging, commit, log/graph, diff, branches, stash — done correctly, with a proper DAG lane-layout algorithm and no fragile text-parsing                        | ✅ Done                         |
-| 2   | Merge conflicts, interactive rebase, undo/redo | The three hardest, most differentiating git UX flows                                                                                                                   | ✅ Done                         |
-| 3   | Multi-repo architecture & submodules           | Tabs, recent-repos, and submodule support                                                                                                                              | ✅ Done (worktrees not started) |
-| 4   | GitKraken MCP server                           | Standalone + embeddable MCP server over the shared core library, with live bidirectional events back to the GUI                                                        | ✅ Done                         |
-| 5   | AI features (bring-your-own key)               | Compose commits, explain commits/branches, PR descriptions — using your own Anthropic/OpenAI key                                                                       | ✅ Done                         |
-| 6   | GitHub integration & Launchpad                 | PAT-based GitHub auth, cross-repo PR/issue inbox, "start work on issue"                                                                                                | ✅ Done                         |
-| 7   | Self-hosted backend & cloud features           | Local-only patch export/import and workspace grouping always available; optional self-hosted Rust (Axum + Postgres) backend for shareable cloud patches and workspaces | ✅ Done                         |
+| #   | Phase                                          | Goal                                                                                                                                                                   | Status  |
+| --- | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| 0   | Scaffolding & CI                               | Tooling, linting, testing, and CI foundation before any feature code                                                                                                   | ✅ Done |
+| 1   | Core git engine & core UI                      | Status, staging, commit, log/graph, diff, branches, stash — done correctly, with a proper DAG lane-layout algorithm and no fragile text-parsing                        | ✅ Done |
+| 2   | Merge conflicts, interactive rebase, undo/redo | The three hardest, most differentiating git UX flows                                                                                                                   | ✅ Done |
+| 3   | Multi-repo architecture & submodules           | Tabs, recent-repos, submodule, and worktree support                                                                                                                    | ✅ Done |
+| 4   | GitKraken MCP server                           | Standalone + embeddable MCP server over the shared core library, with live bidirectional events back to the GUI                                                        | ✅ Done |
+| 5   | AI features (bring-your-own key)               | Compose commits, explain commits/branches, PR descriptions — using your own Anthropic/OpenAI key                                                                       | ✅ Done |
+| 6   | GitHub integration & Launchpad                 | PAT-based GitHub auth, cross-repo PR/issue inbox, "start work on issue"                                                                                                | ✅ Done |
+| 7   | Self-hosted backend & cloud features           | Local-only patch export/import and workspace grouping always available; optional self-hosted Rust (Axum + Postgres) backend for shareable cloud patches and workspaces | ✅ Done |
 
 ### Phase 0 — done ✅
 

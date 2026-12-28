@@ -221,6 +221,14 @@ export const initSubmodule = (repoPath, submodulePath) =>
 export const updateSubmodule = (repoPath, submodulePath) =>
   invoke("update_submodule", { repoPath, submodulePath });
 
+// -- worktrees ----------------------------------------------------------------
+
+export const getWorktrees = (repoPath) => invoke("get_worktrees", { repoPath });
+export const addWorktree = (repoPath, worktreePath, branch, createBranch = false) =>
+  invoke("add_worktree", { repoPath, worktreePath, branch, createBranch });
+export const removeWorktree = (repoPath, worktreePath, force = false) =>
+  invoke("remove_worktree", { repoPath, worktreePath, force });
+
 // -- mcp ----------------------------------------------------------------------
 
 export const MCP_EVENT = "mcp-event";

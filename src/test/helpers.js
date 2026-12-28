@@ -88,6 +88,7 @@ export function setStore(overrides = {}) {
         remotes: overrides.remotes !== undefined ? overrides.remotes : [],
         stashes: overrides.stashes !== undefined ? overrides.stashes : [],
         submodules: overrides.submodules !== undefined ? overrides.submodules : [],
+        worktrees: overrides.worktrees !== undefined ? overrides.worktrees : [],
         operationState:
           overrides.operationState !== undefined
             ? overrides.operationState
@@ -114,6 +115,7 @@ export function setStore(overrides = {}) {
     remotes: slice ? slice.remotes : [],
     stashes: slice ? slice.stashes : [],
     submodules: slice ? slice.submodules : [],
+    worktrees: slice ? slice.worktrees : [],
     operationState: slice
       ? slice.operationState
       : { kind: null, headName: null, onto: null, conflictedPaths: [] },

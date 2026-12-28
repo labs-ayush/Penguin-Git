@@ -34,6 +34,7 @@ function Header({ panels }) {
 
   const status = slice?.status;
   const repo = slice?.repo;
+  const latestStash = slice?.stashes?.[0] || null;
   const ahead = status?.ahead ?? 0;
   const behind = status?.behind ?? 0;
   const hasUpstream = !!status?.upstream;
@@ -124,7 +125,7 @@ function Header({ panels }) {
             <button
               className="toolbar-btn"
               disabled={busy}
-              onClick={() => run((path) => git.stashSave(path, null, false))}
+              onClick={() => run((path) => git.saveStash(path, null, false))}
               title="Stash working changes"
             >
               <span className="toolbar-icon">📦</span>
@@ -132,8 +133,11 @@ function Header({ panels }) {
             </button>
             <button
               className="toolbar-btn"
-              disabled={busy}
-              onClick={() => run((path) => git.stashPop(path, 0))}
+              disabled={busy || !latestStash}
+              onClick={() =>
+                latestStash &&
+                run((path) => git.popStash(path, latestStash.index, latestStash.hash))
+              }
               title="Pop latest stash"
             >
               <span className="toolbar-icon">📤</span>

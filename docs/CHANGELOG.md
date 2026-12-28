@@ -4,7 +4,22 @@ All notable changes to this project are documented here. Format loosely follows 
 
 ## [Unreleased]
 
-Nothing currently in flight. The only confirmed gap versus the full Phase 0–7 scope is worktree support (part of Phase 3) — see [ROADMAP.md](ROADMAP.md#phases).
+Nothing currently in flight.
+
+## v1.2.0 — Worktrees, sidebar cleanup, and audit fixes (2026-12-26)
+
+### Added
+
+- Git worktree support (`core::worktree`): porcelain parser, `list_worktrees`, `add_worktree`, `remove_worktree` with flag-injection validation and unit tests
+- Tauri IPC commands (`get_worktrees`, `add_worktree`, `remove_worktree`), store state/actions, and `WorktreePanel` sidebar UI (list, add, open as repo, remove)
+- Real tags section in the sidebar derived from commit refs, with live filtering and commit count display
+
+### Fixed
+
+- Fixed broken toolbar Stash and Pop buttons in `App.jsx` that called non-existent `git.stashSave`/`git.stashPop` instead of `saveStash`/`popStash` (and now pass the top stash hash and disable Pop when empty)
+- Removed leftover hardcoded mockup sections from the sidebar (fake Pull Requests, fake Teams/GitKraken user entries, unwired Issues/Actions placeholders, and duplicate Submodules panel)
+- Landed 55 commits of audit fixes from PR #313 covering undo/stash/cherry-pick journaling, MCP tools (`git_push` force, `git_log` pagination, structured `git_commit_diff` JSON), file watcher leak fixes, registry WAL/indexing, AI modal caching/limits, Launchpad/CommitGraph/ConflictEditor/Workspaces UI bugs, and cloud server auth/token expiry fixes
+- Resolved dependency vulnerabilities and updated Cargo/npm packages (PRs #301, #302, #311, #312)
 
 ## v1.1.0 — Collapsible panels, commit details, and launchpad fixes (2026-08-05)
 

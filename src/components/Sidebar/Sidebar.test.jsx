@@ -12,7 +12,7 @@ vi.mock("../../services/tauriBridge", async () => {
 });
 
 import * as git from "../../services/tauriBridge";
-import { setStore } from "../../test/helpers";
+import { commit, setStore } from "../../test/helpers";
 import Sidebar from "./Sidebar";
 import { useRepoStore } from "../../store/repoStore";
 
@@ -38,9 +38,38 @@ describe("Sidebar", () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it("names the open repository, with its full path available on hover", () => {
+  it("names the open repository, shows real commit count, and omits mockup data", () => {
+    setStore({
+      commits: [commit("aaaaaaa1", "first"), commit("bbbbbbb2", "second")],
+    });
+    stubRun();
     render(<Sidebar />);
     expect(screen.getByTitle("/repo")).toHaveTextContent("repo");
+    expect(screen.getByText("2/2")).toBeInTheDocument();
+    expect(screen.queryByText(/AlexLatham/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/support\.gitkraken\.com/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/#780 Updates/i)).not.toBeInTheDocument();
+  });
+
+  it("shows real tags derived from commit refs and filters them", () => {
+    setStore({
+      commits: [
+        commit("aaaaaaa1", "release 1.2", { refs: ["HEAD -> main", "tag: v1.2.0"] }),
+        commit("bbbbbbb2", "release 1.1", { refs: ["tag: v1.1.1"] }),
+      ],
+    });
+    stubRun();
+    render(<Sidebar />);
+
+    expect(screen.getByText("v1.2.0")).toBeInTheDocument();
+    expect(screen.getByText("v1.1.1")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText(/filter branches, tags, remotes/i), {
+      target: { value: "1.2" },
+    });
+    expect(screen.getByText("v1.2.0")).toBeInTheDocument();
+    expect(screen.queryByText("v1.1.1")).not.toBeInTheDocument();
+    expect(screen.getByText(/tags \(1\/2\)/i)).toBeInTheDocument();
   });
 
   it("shows GitHub as connected when the keyring has a saved token", async () => {

@@ -10,6 +10,7 @@ export const createEmptyRepoSlice = (repo) => ({
   remotes: [],
   stashes: [],
   submodules: [],
+  worktrees: [],
   operationState: { kind: null, headName: null, onto: null, conflictedPaths: [] },
   activeConflictPath: null,
   interactiveRebaseModal: null,
@@ -38,6 +39,7 @@ export const useRepoStore = create((set, get) => ({
   remotes: [],
   stashes: [],
   submodules: [],
+  worktrees: [],
   operationState: { kind: null, headName: null, onto: null, conflictedPaths: [] },
   activeConflictPath: null,
   interactiveRebaseModal: null,
@@ -69,6 +71,7 @@ export const useRepoStore = create((set, get) => ({
         remotes: slice.remotes,
         stashes: slice.stashes,
         submodules: slice.submodules,
+        worktrees: slice.worktrees || [],
         operationState: slice.operationState,
         activeConflictPath: slice.activeConflictPath,
         interactiveRebaseModal: slice.interactiveRebaseModal,
@@ -85,6 +88,7 @@ export const useRepoStore = create((set, get) => ({
         remotes: [],
         stashes: [],
         submodules: [],
+        worktrees: [],
         operationState: { kind: null, headName: null, onto: null, conflictedPaths: [] },
         activeConflictPath: null,
         interactiveRebaseModal: null,
@@ -344,6 +348,22 @@ export const useRepoStore = create((set, get) => ({
     });
   },
 
+  addWorktree: async (worktreePath, branch, createBranch = false) => {
+    const activeSlice = get().getActiveSlice();
+    if (!activeSlice || !activeSlice.repo) return false;
+    return get().run(async () => {
+      await git.addWorktree(activeSlice.repo.path, worktreePath, branch, createBranch);
+    });
+  },
+
+  removeWorktree: async (worktreePath, force = false) => {
+    const activeSlice = get().getActiveSlice();
+    if (!activeSlice || !activeSlice.repo) return false;
+    return get().run(async () => {
+      await git.removeWorktree(activeSlice.repo.path, worktreePath, force);
+    });
+  },
+
   stageHunk: async (patch) => {
     const activeSlice = get().getActiveSlice();
     if (!activeSlice || !activeSlice.repo) return false;
@@ -360,7 +380,7 @@ export const useRepoStore = create((set, get) => ({
     const repoPath = targetSlice.repo.path;
 
     try {
-      const [status, graph, branches, remotes, stashes, submodules, operationState] =
+      const [status, graph, branches, remotes, stashes, submodules, worktrees, operationState] =
         await Promise.all([
           git.getStatus(repoPath),
           git.getCommitGraph(repoPath),
@@ -368,6 +388,7 @@ export const useRepoStore = create((set, get) => ({
           git.getRemotes(repoPath),
           git.getStashes(repoPath),
           git.getSubmodules(repoPath).catch(() => []),
+          git.getWorktrees(repoPath).catch(() => []),
           git.getRepoOperationState(targetRepoId).catch(() => ({
             kind: null,
             headName: null,
@@ -387,6 +408,7 @@ export const useRepoStore = create((set, get) => ({
         remotes,
         stashes,
         submodules,
+        worktrees,
         operationState,
       };
 

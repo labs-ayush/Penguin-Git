@@ -1,6 +1,6 @@
 {
   "name": "penguingit",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "A premium, open-source Git GUI built exclusively for Linux.",
   "private": true,
   "type": "module",
